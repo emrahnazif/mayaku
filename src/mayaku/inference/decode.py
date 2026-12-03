@@ -32,6 +32,7 @@ from mayaku.model.box import (
     dfl_expectation,
     flatten_head,
     flatten_levels,
+    gather_anchors,
     ltrb_to_xyxy,
 )
 from mayaku.model.detector import split_outputs
@@ -174,12 +175,13 @@ def _nms_sorted_numpy(arr: npt.NDArray[np.float32], iou: float, max_det: int) ->
     return keep
 
 
+@torch.no_grad()
 def pack_boxes(cls_maps: list[torch.Tensor], box_maps: list[torch.Tensor],
                nc: int, reg_max: int, strides: tuple[int, ...], k: int,
                multi_label: bool, host_out: torch.Tensor) -> None:
-    """Batch-1 device top-K + DFL box decode -> async copy of ``(k, 6)``
-    ``[x1, y1, x2, y2, logit, label]`` float32 candidates into pinned CPU
-    ``host_out``. Safe to capture inside a CUDA graph."""
+    """Batch-1 device top-K + DFL box decode -> async copy of ``(k, 6)`` or
+    ``(k, 7)`` ``[x1, y1, x2, y2, logit, label(, anchor)]`` float32 candidates
+    into pinned CPU ``host_out``. Safe to capture inside a CUDA graph."""
     cls_f = [m.float() for m in cls_maps]
     box_f = [m.float() for m in box_maps]
     points, stride = anchor_grid([tuple(c.shape[2:]) for c in cls_f], strides,
@@ -196,38 +198,94 @@ def pack_boxes(cls_maps: list[torch.Tensor], box_maps: list[torch.Tensor],
     dist = torch.cat([m.reshape(4 * reg_max, -1) for m in box_f], 1)[:, anc].t()
     ltrb = dfl_expectation(dist, reg_max) * stride[anc]
     xyxy = ltrb_to_xyxy(ltrb, points[anc])
-    host_out.copy_(torch.cat((xyxy, top[:, None], lab[:, None].float()), 1), non_blocking=True)
+    cols: list[torch.Tensor] = [xyxy, top[:, None], lab[:, None].float()]
+    if host_out.shape[1] >= 7:
+        cols.append(anc[:, None].float())
+    host_out.copy_(torch.cat(cols, 1), non_blocking=True)
 
 
-def decode_candidates(packed: torch.Tensor, meta: Mapping[str, Any], d: Decode) -> Detections:
-    """Sorted ``(K, 6)`` ``[x1, y1, x2, y2, logit, label]`` CPU candidates
-    (from a fused device top-K + DFL pass) -> ``Detections`` in original pixels."""
+def _select_candidates(packed: torch.Tensor, meta: Mapping[str, Any], d: Decode
+                       ) -> tuple[Detections, torch.Tensor, torch.Tensor]:
+    """Sorted ``(K, 6|7)`` CPU candidates -> ``(Detections, canvas_boxes, anchors)``."""
     arr = packed.numpy()
     floor = math.log(d.conf / (1.0 - d.conf))
     # arr[:, 4] is descending, so -arr[:, 4] is ascending; "left" enforces strictly > floor
     n = int(np.searchsorted(-arr[:, 4], -floor, side="left"))
     if n == 0 or d.max_det <= 0:
-        return Detections(torch.zeros((0, 4), dtype=torch.float32),
-                          torch.zeros((0,), dtype=torch.float32),
-                          torch.zeros((0,), dtype=torch.int64))
+        empty_det = Detections(torch.zeros((0, 4), dtype=torch.float32),
+                               torch.zeros((0,), dtype=torch.float32),
+                               torch.zeros((0,), dtype=torch.int64))
+        return empty_det, torch.zeros((0, 4), dtype=torch.float32), torch.zeros((0,), dtype=torch.int64)
     ratio, (left, top), (oh, ow) = meta["ratio"], meta["pad"], meta["shape"]
     if n <= 128:
         keep = _nms_sorted_numpy(arr[:n], d.iou, d.max_det)
         out = arr[keep]
+        bx_c = torch.from_numpy(out[:, :4].copy())
         bx = out[:, :4].copy()
         bx[:, 0::2] = np.clip((bx[:, 0::2] - left) / ratio, 0.0, float(ow))
         bx[:, 1::2] = np.clip((bx[:, 1::2] - top) / ratio, 0.0, float(oh))
         logits = out[:, 4]
         scores = (1.0 / (1.0 + np.exp(-logits))).astype(np.float32, copy=False)
         labels = out[:, 5].astype(np.int64)
-        return Detections(torch.from_numpy(bx), torch.from_numpy(scores), torch.from_numpy(labels))
+        anc = (torch.from_numpy(out[:, 6].astype(np.int64)) if out.shape[1] >= 7
+               else torch.zeros((len(out),), dtype=torch.int64))
+        return Detections(torch.from_numpy(bx), torch.from_numpy(scores), torch.from_numpy(labels)), bx_c, anc
     sub = packed[:n]
     boxes_c = sub[:, :4]
     scores_t = sub[:, 4].sigmoid()
     labels_t = sub[:, 5].long()
     keep_t = batched_nms(boxes_c, scores_t, labels_t, d.iou)[:d.max_det]
-    return Detections(unletterbox(boxes_c[keep_t], ratio, (left, top), (oh, ow)),
-                      scores_t[keep_t], labels_t[keep_t])
+    anc = sub[keep_t, 6].long() if sub.shape[1] >= 7 else torch.zeros((len(keep_t),), dtype=torch.int64)
+    det = Detections(unletterbox(boxes_c[keep_t], ratio, (left, top), (oh, ow)),
+                     scores_t[keep_t], labels_t[keep_t])
+    return det, boxes_c[keep_t], anc
+
+
+@torch.no_grad()
+def decode_candidates(packed: torch.Tensor, meta: Mapping[str, Any], d: Decode,
+                      preds: list[torch.Tensor] | None = None,
+                      sidecar: Mapping[str, Any] | None = None) -> Detections:
+    """Sorted ``(K, 6|7)`` ``[x1, y1, x2, y2, logit, label(, anchor)]`` CPU
+    candidates -> ``Detections`` in original pixels; when ``preds`` and
+    ``sidecar`` are given, attaches sparse-gathered masks / keypoints."""
+    det, boxes_c, anc = _select_candidates(packed, meta, d)
+    if preds is None or sidecar is None:
+        return det
+    seg = sidecar["mask"] is not None
+    kp = sidecar["keypoints"]
+    kpt = kp["num"] if kp else 0
+    if not seg and not kpt:
+        return det
+    if len(det) == 0:
+        if seg:
+            det.masks = torch.zeros((0, *meta["shape"]), dtype=torch.bool)
+        if kpt:
+            det.keypoints = torch.zeros((0, kpt, 3))
+        return det
+    strides = tuple(sidecar["decode"].get("strides", STRIDES))
+    grp = split_outputs(preds, seg=seg, kpt=kpt, obb=False, strides=strides)
+    dev = preds[0].device
+    shapes = [tuple(c.shape[2:]) for c in grp["head"][0::2]]
+    points, stride = anchor_grid(shapes, strides, device=dev, dtype=torch.float32)
+    anc_d = anc.to(dev)
+    boxes_d = boxes_c.to(dev, dtype=torch.float32)
+    img = torch.zeros_like(anc_d)
+    if seg:
+        ms = masklib.stride_of(grp["mask"], grp["head"][0])
+        kernels = gather_anchors(grp["ker"], img, anc_d).float()
+        det.masks = _paste_masks(grp["mask"].float(), img, kernels, points[anc_d], stride[anc_d],
+                                 boxes_d, ms, [meta], [len(det)], None)[0]
+    if kpt:
+        kp_raw = gather_anchors(grp["kpt"], img, anc_d).float().reshape(len(det), kpt, 3)
+        heat, off = grp["heat"][0, :kpt].float(), grp["heat"][0, kpt:].float()
+        pxy, pv = kptlib.decode(kp_raw, points[anc_d], stride[anc_d])
+        vis = pv.sigmoid()
+        pxy = kptlib.snap(pxy, vis, heat, off, boxes_d)
+        pxy_c, vis_c = torch.cat((pxy, vis[..., None]), -1).cpu().split((2, 1), -1)
+        xy = unletterbox(pxy_c.reshape(len(det), -1), meta["ratio"], meta["pad"],
+                         meta["shape"]).reshape(len(det), kpt, 2)
+        det.keypoints = torch.cat((xy, vis_c), -1)
+    return det
 
 
 def postprocess(preds, nc, reg_max, d=DEPLOY, ang=None, strides=STRIDES):
@@ -280,9 +338,9 @@ def postprocess(preds, nc, reg_max, d=DEPLOY, ang=None, strides=STRIDES):
             out.append(torch.cat((obblib.to_xyxy(box[keep]), score[keep, None],
                                   lab[keep, None].float(), box[keep]), 1))
         else:
-            if dist is None:
-                dist = flatten_levels(preds[1:2 * len(strides):2], 4 * reg_max)
-            box = decode_boxes(dist[b, anchor], points[anchor], stride[anchor], reg_max)
+            box_maps = preds[1:2 * len(strides):2]
+            dist_b = gather_anchors(box_maps, torch.full_like(anchor, b), anchor)
+            box = decode_boxes(dist_b, points[anchor], stride[anchor], reg_max)
             keep = batched_nms(box, score, lab, d.iou)[:d.max_det]
             out.append(torch.cat((box[keep], score[keep, None], lab[keep, None].float()), 1))
         idxs.append(anchor[keep])
@@ -305,12 +363,8 @@ def decode(preds, metas, nc, reg_max, seg=False, kpt=0, d=DEPLOY, encode_mask=No
     preds = host_side(preds)
     grp = split_outputs(preds, seg=seg, kpt=kpt, obb=obb, strides=strides)
     dets, idxs, points, stride = postprocess(preds, nc, reg_max, d, grp.get("ang"), strides=strides)
-    # flatten the aux maps once for the whole batch, not per image
-    kflat = masklib.flatten_ker(grp["ker"]) if seg else None
     ms = masklib.stride_of(grp["mask"], grp["head"][0]) if seg else None
-    kpflat = kptlib.flatten_kpt(grp["kpt"], kpt) if kpt else None
-    masks = _decode_masks(grp, dets, idxs, points, stride, kflat, ms, metas, encode_mask) \
-        if seg else None
+    masks = _decode_masks(grp, dets, idxs, points, stride, ms, metas, encode_mask) if seg else None
     out = []
     for b, meta in enumerate(metas):
         det = dets[b].float().cpu()
@@ -329,7 +383,8 @@ def decode(preds, metas, nc, reg_max, seg=False, kpt=0, d=DEPLOY, encode_mask=No
             if len(det):
                 ai, box = idxs[b], dets[b][:, :4].float()     # box stays on the device
                 heat, off = grp["heat"][b, :kpt].float(), grp["heat"][b, kpt:].float()
-                pxy, pv = kptlib.decode(kpflat[b][ai].float(), points[ai], stride[ai])
+                kp_b = gather_anchors(grp["kpt"], torch.full_like(ai, b), ai).float()
+                pxy, pv = kptlib.decode(kp_b.reshape(len(det), kpt, 3), points[ai], stride[ai])
                 vis = pv.sigmoid()
                 pxy = kptlib.snap(pxy, vis, heat, off, box)
                 pxy, vis = torch.cat((pxy, vis[..., None]), -1).cpu().split((2, 1), -1)
@@ -342,32 +397,65 @@ def decode(preds, metas, nc, reg_max, seg=False, kpt=0, d=DEPLOY, encode_mask=No
     return out
 
 
-def _decode_masks(grp, dets, idxs, points, stride, kflat, ms, metas, encode_mask):
+def _paste_masks(mask_feat, img, kernels, pts, st, boxes, ms, metas, counts, encode_mask):
+    """Run `masklib.box_masks` on gathered surviving detections and return
+    per-image encoded lists or `(n, h, w)` CPU bool tensors."""
+    owner = [b for b, n in enumerate(counts) for _ in range(n)]
+    base = [0, *itertools.accumulate(counts)]
+    if base[-1] == 0:
+        if encode_mask:
+            return [[] for _ in counts]
+        return [torch.zeros(0, *m["shape"], dtype=torch.bool) for m in metas]
+    flat = [None] * base[-1] if encode_mask else None
+    out = None if encode_mask else [
+        torch.zeros(n, *m["shape"], dtype=torch.bool) for n, m in zip(counts, metas, strict=True)
+    ]
+    chunks = masklib.box_masks(mask_feat, img, kernels, pts, st, boxes, ms, metas, MASK_BUDGET)
+    if encode_mask is not None:
+        assert flat is not None
+        for idx, m, rects in chunks:
+            shapes = [metas[owner[i]]["shape"] for i in idx]
+            for i, e in zip(idx, encode_mask(m, rects, shapes), strict=True):
+                flat[i] = e
+        return [flat[base[b]:base[b + 1]] for b in range(len(counts))]
+    assert out is not None
+    if mask_feat.is_cuda:
+        staged = list(chunks)
+        if staged:
+            packed_m = torch.cat([m.reshape(-1) for _, m, _ in staged]).cpu()
+            rects_all = torch.cat([r for _, _, r in staged]).cpu().tolist()
+            m_off = r_off = 0
+            for idx, m_gpu, _ in staged:
+                sz = m_gpu.numel()
+                m_cpu = packed_m[m_off:m_off + sz].view(m_gpu.shape)
+                m_off += sz
+                for i, mi in zip(idx, m_cpu, strict=True):
+                    y0, y1, x0, x1 = rects_all[r_off]
+                    r_off += 1
+                    out[owner[i]][i - base[owner[i]], y0:y1, x0:x1] = mi[:y1 - y0, :x1 - x0]
+        return out
+    for idx, m, rects in chunks:
+        for i, mi, (y0, y1, x0, x1) in zip(idx, m.cpu(), rects.tolist(), strict=True):
+            out[owner[i]][i - base[owner[i]], y0:y1, x0:x1] = mi[:y1 - y0, :x1 - x0]
+    return out
+
+
+def _decode_masks(grp, dets, idxs, points, stride, ms, metas, encode_mask):
     """Every image's masks, the whole batch at once (`masklib.box_masks`):
     per image a list of `encode_mask`'s encodings, or a (n, h, w) bool
     tensor on the CPU."""
     dev = dets[0].device
     counts = [len(d) for d in dets]
-    owner = [b for b, n in enumerate(counts) for _ in range(n)]   # each detection's image
-    base = [0, *itertools.accumulate(counts)]
+    if sum(counts) == 0:
+        return _paste_masks(grp["mask"], idxs[0], idxs[0], points[:0], stride[:0],
+                            dets[0][:, :4], ms, metas, counts, encode_mask)
+    owner = [b for b, n in enumerate(counts) for _ in range(n)]
     img = torch.tensor(owner, device=dev, dtype=torch.long)
     ai = torch.cat(idxs)
-    if encode_mask:
-        flat = [None] * base[-1]
-    else:
-        out = [torch.zeros(n, *m["shape"], dtype=torch.bool) for n, m in zip(counts, metas, strict=True)]
-    chunks = masklib.box_masks(grp["mask"].float(), img, kflat[img, ai].float(), points[ai],
-                               stride[ai], torch.cat([d[:, :4] for d in dets]).float(), ms, metas,
-                               MASK_BUDGET)
-    for idx, m, rects in chunks:
-        if encode_mask:
-            shapes = [metas[owner[i]]["shape"] for i in idx]
-            for i, e in zip(idx, encode_mask(m, rects, shapes), strict=True):
-                flat[i] = e
-        else:
-            for i, mi, (y0, y1, x0, x1) in zip(idx, m.cpu(), rects.tolist(), strict=True):
-                out[owner[i]][i - base[owner[i]], y0:y1, x0:x1] = mi[:y1 - y0, :x1 - x0]
-    return [flat[base[b]:base[b + 1]] for b in range(len(dets))] if encode_mask else out
+    kernels = gather_anchors(grp["ker"], img, ai).float()
+    boxes = torch.cat([d[:, :4] for d in dets]).float()
+    return _paste_masks(grp["mask"].float(), img, kernels, points[ai], stride[ai], boxes, ms,
+                        metas, counts, encode_mask)
 
 
 def decode_sidecar(preds, metas, sidecar, conf=None, encode_mask=None,

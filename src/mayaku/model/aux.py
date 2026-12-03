@@ -34,13 +34,13 @@ KERNEL_PARAMS = sum(i * o + o for i, o in KERNEL_LAYOUT)   # 233
 class AuxBranch(nn.Module):
     """Instance masks and keypoints on one shared stride-8 trunk.
 
-    Trunk: P3 through a 3x3, P4 and P5 through 1x1s then 2x nearest
-    upsampling, all added, one ReLU.
+    Trunk: P5 through a 1x1 and 2x nearest upsampling added to P4's 1x1, then
+    2x nearest upsampling added to P3's 3x3, one ReLU.
 
-      mask   (B, 8, H/s, W/s)      raw mask feature at the mask stride s; the
-                                   host applies each detection's 169 kernel
+      mask   (B, 16, H/s, W/s)     raw mask feature at the mask stride s; the
+                                   host applies each detection's 233 kernel
                                    numbers to it
-      ker_l  (B, 169, h_l, w_l)    dynamic-kernel controller per level
+      ker_l  (B, 233, h_l, w_l)    dynamic-kernel controller per level
       heat   (B, K+2, H/8, W/8)    K keypoint heatmaps + 2 offset channels
       kpt_l  (B, 3K, h_l, w_l)     per-anchor (dx, dy, visibility) x K
 
@@ -68,9 +68,10 @@ class AuxBranch(nn.Module):
         self.p3 = ConvBN(c3, width, 3)
         self.p4 = ConvBN(c4, width, 1)
         self.p5 = ConvBN(c5, width, 1)
-        # p4 and p5 arrive upsampled, so neither add can fuse into them: both
-        # are quantized, then their sum, the residual of the p3 conv
-        self.rq_p4, self.rq_p5, self.rq_sum = ResidualQuant(), ResidualQuant(), ResidualQuant()
+        # Top-down FPN order (`up2x` distributes over `+`): every add is
+        # conv + quantized upsampled skip, as in `FPGStage`, so int8 runtimes
+        # fuse both adds into `p4` and `p3` with one fewer Resize.
+        self.rq_p4, self.rq_p5 = ResidualQuant(), ResidualQuant()
         # two 1x1s on the same trunk output (a runtime may merge them into
         # one conv, by the same block-separability SPPFAdd relies on)
         self.mask_conv = ConvBNReLU(width, width, 3) if seg else None
@@ -99,14 +100,26 @@ class AuxBranch(nn.Module):
             with torch.no_grad():
                 self.heat.bias[:kpt].fill_(math.log(0.01 / 0.99))
 
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict, missing_keys,
+                              unexpected_keys, error_msgs):
+        # Checkpoints trained before top-down trunk association kept the
+        # (p4 + up2x(p5)) range on `rq_sum`; `rq_p4` now quantizes that sum.
+        if self.rq_p4.act_fq is not None:
+            for s in ("mn", "mx"):
+                old = prefix + "rq_sum.act_fq." + s
+                if old in state_dict:
+                    state_dict[prefix + "rq_p4.act_fq." + s] = state_dict.pop(old)
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, strict, missing_keys,
+                                      unexpected_keys, error_msgs)
+
     def forward(self, feats, boxes, stem):
         """Outputs in `mayaku.model.detector.output_names` order.
 
         feats: neck outputs fine to coarse; boxes: per-level box-tower
         outputs (unused when `arm` is "tower"); stem: the backbone's stride-4
         output (read by stride-4 masks only)."""
-        r = self.rq_p4(up2x(self.p4(feats[1]))) + self.rq_p5(up2x(up2x(self.p5(feats[2]))))
-        f = F.relu(self.p3(feats[0]) + self.rq_sum(r))
+        p4 = self.p4(feats[1]) + self.rq_p5(up2x(self.p5(feats[2])))
+        f = F.relu(self.p3(feats[0]) + self.rq_p4(up2x(p4)))
         per = boxes if self.tower is None else [t(x) for t, x in zip(self.tower, feats, strict=True)]
         out = []
         if self.seg:

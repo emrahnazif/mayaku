@@ -180,6 +180,22 @@ def _axis(cells, mask_stride, offset, fit, out, device):
     return weights, lo, hi
 
 
+@functools.lru_cache(maxsize=64)
+def _axis_single(cells, mask_stride, offset, fit, out, device):
+    """Single-image cached view over `_axis`: flattened weights for 1D
+    `index_select` and the valid interior `[v0, v1)` where `lo` and `hi` are
+    monotone non-decreasing, so rectangle bounds resolve by `searchsorted`
+    without allocating `(1, out, cells)` per frame."""
+    w, lo, hi = _axis(cells, mask_stride, offset, fit, out, device)
+    valid = (lo >= 0) & (hi < cells)
+    if valid.any():
+        v0 = int(valid.to(torch.uint8).argmax())
+        v1 = v0 + int(valid.sum())
+    else:
+        v0 = v1 = 0
+    return w.reshape(-1), v0, v1, lo[v0:v1].contiguous(), hi[v0:v1].contiguous()
+
+
 class _Axis:
     """One axis (rows or columns) of a batch's box masks: the images' `_axis`
     tables padded to the largest (past an image's edge `lo` is -1, which
@@ -190,16 +206,36 @@ class _Axis:
         from mayaku.data.geometry import fitted
 
         dev, nb = c0.device, len(metas)
+        self.cells, self.img, self.c0, self.c1 = cells, img, c0, c1
+        self._single = nb == 1
+        if self._single:
+            m = metas[0]
+            size, offset = m["shape"][dim], m["pad"][1 - dim]     # pad is (left, top)
+            fit = fitted(m["shape"], m["ratio"])[dim]
+            w_flat, v0, v1, lo_v, hi_v = _axis_single(cells, mask_stride, offset, fit, size, dev)
+            self.n, self.w_flat = size, w_flat
+            if v1 > v0:
+                r0 = v0 + torch.searchsorted(lo_v, c0, right=False)
+                r1 = v0 + torch.searchsorted(hi_v, c1, right=False)
+                empty = r1 <= r0
+                zero = torch.zeros_like(r0)
+                self.r0 = torch.where(empty, zero, r0)
+                self.r1 = torch.where(empty, zero, r1)
+            else:
+                self.r0 = torch.zeros_like(c0)
+                self.r1 = torch.zeros_like(c1)
+            return
         n = max(m["shape"][dim] for m in metas)
-        self.cells, self.n, self.img, self.c0, self.c1 = cells, n, img, c0, c1
-        self.weights = torch.zeros(nb, n, cells, device=dev)
+        self.n = n
+        weights = torch.zeros(nb, n, cells, device=dev)
         lo = torch.full((nb, n), -1, device=dev)
         hi = torch.zeros(nb, n, dtype=torch.long, device=dev)
         for b, m in enumerate(metas):
             size, offset = m["shape"][dim], m["pad"][1 - dim]     # pad is (left, top)
             fit = fitted(m["shape"], m["ratio"])[dim]
-            self.weights[b, :size], lo[b, :size], hi[b, :size] = _axis(cells, mask_stride, offset,
-                                                                       fit, size, dev)
+            weights[b, :size], lo[b, :size], hi[b, :size] = _axis(cells, mask_stride, offset,
+                                                                  fit, size, dev)
+        self.w_flat = weights.reshape(-1)
         ok = (lo[img] >= c0[:, None]) & (hi[img] < c1[:, None])
         self.r0 = ok.to(torch.uint8).argmax(1)
         self.r1 = self.r0 + ok.sum(1)
@@ -209,13 +245,18 @@ class _Axis:
         their cell indices (g, n_cells), clamped to the map, with which are
         inside the box; which pixels are inside the rectangle (g, n_px); and
         the weights (g, n_px, n_cells), zero outside both."""
+        g = len(k)
         c = self.c0[k, None] + torch.arange(n_cells, device=k.device)
         inc = c < self.c1[k, None]
         c = c.clamp(max=self.cells - 1)
         r = self.r0[k, None] + torch.arange(n_px, device=k.device)
         okr = r < self.r1[k, None]
-        w = self.weights[self.img[k, None, None], r.clamp(max=self.n - 1)[:, :, None], c[:, None, :]]
-        return c, inc, okr, w * (okr[:, :, None] & inc[:, None, :])
+        rc = r.clamp(max=max(0, self.n - 1))
+        row = rc if self._single else self.img[k, None] * self.n + rc
+        flat = (row[:, :, None] * self.cells + c[:, None, :]).reshape(-1)
+        w = self.w_flat.index_select(0, flat).view(g, n_px, n_cells)
+        w.mul_(okr[:, :, None] & inc[:, None, :])
+        return c, inc, okr, w
 
 
 def _chunks(rh, rw, budget):
@@ -258,22 +299,30 @@ def box_masks(mask_feat, img, kernels, points, stride, boxes, mask_stride, metas
     [y0, y1, x0, x1] in original pixels): mask k covers rect k from its
     top-left corner and is False elsewhere.
     """
-    _, _, hs, ws = mask_feat.shape
+    if len(img) == 0:
+        return
+    bsz, mch, hs, ws = mask_feat.shape
     x0, y0, x1, y1 = crop_cells(boxes, hs, ws, mask_stride)
     ys = _Axis(metas, 0, hs, mask_stride, img, y0, y1)
     xs = _Axis(metas, 1, ws, mask_stride, img, x0, x1)
     rects = torch.stack((ys.r0, ys.r1, xs.r0, xs.r1), 1)
-    feat = mask_feat.flatten(2).transpose(1, 2)                   # (B, Hs*Ws, 8)
+    feat_flat = mask_feat.reshape(bsz, mch, hs * ws)
+    feat = None if bsz == 1 else feat_flat.transpose(1, 2)        # (B, Hs*Ws, C)
     # every size crosses to the host once
     rh, rw, ch, cw = torch.stack(((ys.r1 - ys.r0).clamp(min=1), (xs.r1 - xs.r0).clamp(min=1),
                                   y1 - y0, x1 - x0)).tolist()
     for idx in _chunks(rh, rw, budget):
+        g = len(idx)
         k = torch.tensor(idx, device=mask_feat.device)
         cy, iny, oky, a = ys.chunk(k, max(ch[i] for i in idx), max(rh[i] for i in idx))
         cx, inx, okx, b = xs.chunk(k, max(cw[i] for i in idx), max(rw[i] for i in idx))
         cell = (cy[:, :, None] * ws + cx[:, None, :]).flatten(1)   # (g, cells)
+        if feat is None:
+            f_in = feat_flat[0].index_select(1, cell.reshape(-1)).view(mch, g, cell.shape[1]).permute(1, 0, 2)
+        else:
+            f_in = feat[img[k, None], cell].transpose(1, 2)
         coords = rel_coords(points[k], stride[k], hs, ws, mask_stride, mask_feat.dtype, cell)
-        lg = dyn_conv(feat[img[k, None], cell].transpose(1, 2), coords, kernels[k])
-        lg = lg.view(len(idx), cy.shape[1], cx.shape[1]).masked_fill(~(iny[:, :, None] & inx[:, None, :]), 0)
+        lg = dyn_conv(f_in, coords, kernels[k])
+        lg = lg.view(g, cy.shape[1], cx.shape[1]).masked_fill(~(iny[:, :, None] & inx[:, None, :]), 0)
         m = (a @ lg @ b.transpose(1, 2) > 0) & oky[:, :, None] & okx[:, None, :]
         yield idx, m, rects[k]

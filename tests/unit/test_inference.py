@@ -430,6 +430,40 @@ def test_decode_candidates_matches_host_nms_and_handles_empty_and_large() -> Non
     assert torch.equal(a.labels, sub[keep, 5].long())
 
 
+def test_pack_boxes_and_decode_candidates_with_aux_match_decode_sidecar(run, predictor) -> None:
+    """`pack_boxes` (7 columns) + `decode_candidates(..., preds, sidecar)`
+    reproduces `decode_sidecar` for masks and keypoints across empty, small-N
+    (NumPy NMS) and large-N (>128, torchvision NMS) candidate counts."""
+    from mayaku.inference.decode import decode_candidates, pack_boxes
+
+    files = run[2]
+    x, metas = letterbox_batch([files[0]], predictor.canvas)
+    preds = predictor._forward(x)
+    sc = predictor.sidecar
+    dec = sc["decode"]
+    strides = tuple(dec["strides"])
+    n_maps = 2 * len(strides)
+    n_anchors = sum(m.shape[2] * m.shape[3] for m in preds[:n_maps:2])
+    nc = len(predictor.class_names)
+
+    for conf, multi_label in ((0.9999, False), (0.4, False), (0.01, True)):
+        d = PredictDecode(conf=conf, iou=0.5, max_det=100, topk=1000, multi_label=multi_label)
+        k = min(d.topk, n_anchors * nc if multi_label else n_anchors)
+        packed = torch.empty((k, 7), dtype=torch.float32)
+        pack_boxes(preds[:n_maps:2], preds[1:n_maps:2], nc, dec["reg_max"], strides, k,
+                   multi_label, packed)
+        got = decode_candidates(packed, metas[0], d, preds, sc)
+        want = decode(preds, metas, nc, dec["reg_max"], seg=True, kpt=3, d=d, strides=strides)[0]
+        assert len(got) == len(want)
+        assert torch.allclose(got.boxes, want.boxes, atol=1e-4)
+        assert torch.allclose(got.scores, want.scores, atol=1e-5)
+        assert torch.equal(got.labels, want.labels)
+        assert got.masks is not None and want.masks is not None
+        assert torch.equal(got.masks, want.masks)
+        assert got.keypoints is not None and want.keypoints is not None
+        assert torch.allclose(got.keypoints, want.keypoints, atol=1e-4)
+
+
 def test_tensorrt_opt_level_and_timing_cache_helpers(tmp_path, monkeypatch) -> None:
     """TensorRT defaults to opt=2 with a per-GPU persistent timing cache under
     MAYAKU_CACHE_DIR (or ~/.cache/mayaku), recovers cleanly from a corrupt

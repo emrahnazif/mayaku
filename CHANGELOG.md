@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Int8 fusion and host-decode fixes for segmentation and keypoint models across all runtimes:
+  - `AuxBranch` now sums `P5` into `P4` at stride 16 before upsampling into `P3` (`up2x` distributes
+    exactly over addition), removing one `Resize` node, computing the `P4 + P5` add on a quarter of
+    the elements, and ensuring every `Add` in an int8 graph has a `Conv` operand so int8 runtimes
+    fuse residual adds into convolution epilogues instead of running standalone float adds and
+    quantize steps (existing QAT checkpoints migrate `aux.rq_sum` ranges automatically on load).
+  - `postprocess`, `decode` and `box_masks` now gather per-anchor box, mask-kernel and keypoint
+    predictions only at surviving anchors (`gather_anchors`), reuse cached single-image axis tables
+    via `searchsorted` and 1D `index_select` without full-pyramid transposes, batch CUDA mask-crop
+    device-to-host copies into a single transfer, and keep the fused `forward_boxes` CUDA-graph fast
+    path active when masks or keypoints are enabled (`TensorRTSession` and `Predictor`). On
+    8 CPU threads (1920×1080 O365 validation frame, exact boolean mask parity), host decode drops
+    from `12.15 -> 8.55 ms` on `mayaku-v4-l` (`768×768`, 365 classes, `mask_stride=4`) and from
+    `8.25 -> 6.05 ms` on `mayaku-v4-n` (`onnxruntime` CPU E2E `177.9 -> 148.3 ms`).
+
 - `mayaku.health_check` now passes `cfg.model.align` (`64` on `v4` detectors) when deriving the
   default canvas from dataset aspect ratios.
 

@@ -51,6 +51,28 @@ def flatten_levels(maps, c):
     return torch.cat([m.reshape(b, c, -1) for m in maps], 2).permute(0, 2, 1)
 
 
+def gather_anchors(maps, img, anc):
+    """Read (P, c) at (img[p], :, anc[p]) from per-level [(B, c, h, w), ...]
+    maps without concatenating the full pyramid or syncing the device."""
+    b, c = maps[0].shape[:2]
+    if len(anc) == 0:
+        return maps[0].new_empty((0, c))
+    if len(maps) == 1:
+        fm = maps[0].flatten(2)
+        return fm[0].index_select(1, anc).t() if b == 1 else fm[img, :, anc]
+    out = None
+    off = 0
+    for m in maps:
+        fm = m.flatten(2)
+        n = fm.shape[2]
+        idx = (anc - off).clamp(0, n - 1)
+        part = fm[0].index_select(1, idx).t() if b == 1 else fm[img, :, idx]
+        in_lv = ((anc >= off) & (anc < off + n))[:, None]
+        out = torch.where(in_lv, part, out if out is not None else torch.zeros_like(part))
+        off += n
+    return out
+
+
 def flatten_head(preds, nc, reg_max, contiguous=True):
     """[cls0, box0, cls1, box1, ...] -> (B, N, nc), (B, N, 4R), level shapes.
     `contiguous=False` leaves both as strided views of one concatenation each:

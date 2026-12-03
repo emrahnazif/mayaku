@@ -284,12 +284,16 @@ class Session:
         box_maps = [self._out[n] for n in self.outputs[1:n_maps:2]]
         pack_boxes(cls_maps, box_maps, nc, reg_max, strides, k, multi_label, host_out)
 
+    def output_maps(self) -> list[torch.Tensor]:
+        """Device output tensors populated by the most recent run."""
+        return [self._out[n] for n in self.outputs]
+
     def _capture_boxes(self, nc: int, reg_max: int, strides: tuple[int, ...], topk: int,
                        multi_label: bool) -> tuple[torch.cuda.CUDAGraph, torch.Tensor]:
         n_anchors = sum(self._out[n].shape[2] * self._out[n].shape[3]
                         for n in self.outputs[:2 * len(strides):2])
         k = min(topk, n_anchors * nc if multi_label else n_anchors)
-        host_out = torch.empty((k, 6), dtype=torch.float32).pin_memory()
+        host_out = torch.empty((k, 7), dtype=torch.float32).pin_memory()
         with torch.cuda.device(self._device):
             self._run_boxes(nc, reg_max, strides, k, multi_label, host_out)
             torch.cuda.current_stream(self._device).synchronize()

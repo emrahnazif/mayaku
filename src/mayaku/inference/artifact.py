@@ -45,9 +45,7 @@ class ArtifactPredictor(Runner):
 
         from mayaku.inference.export.tensorrt import Session as TensorRTSession
 
-        if (d is None or self.sidecar["mask"] is not None
-                or self.sidecar["keypoints"] is not None
-                or self.sidecar.get("obb")
+        if (d is None or self.sidecar.get("obb")
                 or not isinstance(cast(object, self._session), TensorRTSession)
                 or self._session.batch != 1 or not (0.0 < d.conf < 1.0)):
             return None
@@ -62,7 +60,10 @@ class ArtifactPredictor(Runner):
         x, metas = letterbox_batch([bgr], self.canvas, sess.box_canvases(), pad=need_pad)
         packed = sess.forward_boxes(x, len(self.class_names), dec["reg_max"],
                                     strides, d.topk, d.multi_label)
-        return decode_candidates(packed, metas[0], d)
+        has_aux = self.sidecar["mask"] is not None or self.sidecar["keypoints"] is not None
+        return decode_candidates(packed, metas[0], d,
+                                 sess.output_maps() if has_aux else None,
+                                 self.sidecar if has_aux else None)
 
     def _forward(self, x: Canvases) -> list[torch.Tensor]:
         """BGR canvases, run in chunks of the session's batch size."""

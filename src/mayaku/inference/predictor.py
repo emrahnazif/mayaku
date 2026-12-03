@@ -68,7 +68,8 @@ class _CudaFastRunner:
         self._pending = False
         self._pad_place: tuple[int, int] | None = None
         self._box_graphs: dict[tuple[int, int, tuple[int, ...], int, bool],
-                               tuple[torch.cuda.CUDAGraph, torch.Tensor]] = {}
+                               tuple[torch.cuda.CUDAGraph, torch.Tensor, list[torch.Tensor]]] = {}
+        self._last_outs: list[torch.Tensor] | None = None
         self._maps_graph: tuple[torch.cuda.CUDAGraph, list[torch.Tensor]] | None = None
 
     def _wait(self) -> None:
@@ -99,13 +100,14 @@ class _CudaFastRunner:
     def forward_boxes(self, x: Canvases, nc: int, reg_max: int, strides: tuple[int, ...],
                       topk: int, multi_label: bool) -> torch.Tensor:
         """Fused CUDA graph: planar RGB fp16 NHWC, model forward, top-K + DFL
-        decode and async copy of ``(K, 6)`` candidates to pinned CPU memory."""
+        decode and async copy of ``(K, 7)`` candidates to pinned CPU memory."""
         key = (nc, reg_max, strides, topk, multi_label)
-        pair = self._box_graphs.get(key)
-        if pair is None:
-            pair = self._capture_boxes(*key)
-            self._box_graphs[key] = pair
-        graph, host_out = pair
+        triple = self._box_graphs.get(key)
+        if triple is None:
+            triple = self._capture_boxes(*key)
+            self._box_graphs[key] = triple
+        graph, host_out, outs = triple
+        self._last_outs = outs
         self._stage_input(x)
         with torch.cuda.device(self._device):
             self._pixels.copy_(self._host, non_blocking=True)
@@ -114,14 +116,20 @@ class _CudaFastRunner:
         self._pending = False
         return host_out
 
+    def output_maps(self) -> list[torch.Tensor]:
+        """Device output tensors populated by the most recent `forward_boxes`."""
+        assert self._last_outs is not None
+        return self._last_outs
+
     def _capture_boxes(self, nc: int, reg_max: int, strides: tuple[int, ...], topk: int,
-                       multi_label: bool) -> tuple[torch.cuda.CUDAGraph, torch.Tensor]:
+                       multi_label: bool
+                       ) -> tuple[torch.cuda.CUDAGraph, torch.Tensor, list[torch.Tensor]]:
         n_maps = 2 * len(strides)
         with torch.cuda.device(self._device):
             warm = self._run_model()
             n_anchors = sum(m.shape[2] * m.shape[3] for m in warm[:n_maps:2])
             k = min(topk, n_anchors * nc if multi_label else n_anchors)
-            host_out = torch.empty((k, 6), dtype=torch.float32).pin_memory()
+            host_out = torch.empty((k, 7), dtype=torch.float32).pin_memory()
             pack_boxes(warm[:n_maps:2], warm[1:n_maps:2], nc, reg_max, strides, k, multi_label,
                        host_out)
             torch.cuda.current_stream(self._device).synchronize()
@@ -130,7 +138,7 @@ class _CudaFastRunner:
                 outs = self._run_model()
                 pack_boxes(outs[:n_maps:2], outs[1:n_maps:2], nc, reg_max, strides, k, multi_label,
                            host_out)
-        return graph, host_out
+        return graph, host_out, outs
 
     def forward_maps(self, x: Canvases) -> list[torch.Tensor]:
         """Fused CUDA graph returning fp32 output maps on CUDA (for seg,
@@ -186,14 +194,15 @@ class Predictor(Runner):
         nh, nw = fitted((h, w), min(ch / h, cw / w))
         need_pad = fast.need_pad((nh, nw))
         x, metas = letterbox_batch([bgr], self.canvas, fast.canvases(), pad=need_pad)
-        if (d is not None and self.sidecar["mask"] is None
-                and self.sidecar["keypoints"] is None and not self.sidecar.get("obb")
-                and 0.0 < d.conf < 1.0):
+        if d is not None and not self.sidecar.get("obb") and 0.0 < d.conf < 1.0:
             dec = self.sidecar["decode"]
             strides = tuple(dec.get("strides", STRIDES))
             packed = fast.forward_boxes(x, len(self.class_names), dec["reg_max"],
                                         strides, d.topk, d.multi_label)
-            return decode_candidates(packed, metas[0], d)
+            has_aux = self.sidecar["mask"] is not None or self.sidecar["keypoints"] is not None
+            return decode_candidates(packed, metas[0], d,
+                                     fast.output_maps() if has_aux else None,
+                                     self.sidecar if has_aux else None)
         maps = fast.forward_maps(x)
         return decode_sidecar(maps, metas, self.sidecar, d.conf if d is not None else None,
                               None, "predict")[0]

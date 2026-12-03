@@ -275,3 +275,56 @@ def test_rescale_to_init_only_lifts() -> None:
     assert [conv.weight.norm().item() for conv, _ in conv_bn_pairs(model)] == lifted
     for (conv, _), n in zip(conv_bn_pairs(model), lifted, strict=True):
         assert n == pytest.approx(2 * _init_norm(conv), rel=1e-4)
+
+
+@pytest.mark.parametrize("cfg", [SEG_KPT, LAYOUT, P6_LAYOUT], ids=["seg-s8", "seg-s4", "p6-seg-kpt"])
+def test_every_int8_add_has_a_conv_and_a_quantized_skip(tmp_path, cfg) -> None:
+    """Every Add in an int8 graph (neck and AuxBranch alike) has a Conv on one
+    side and a DequantizeLinear skip on the other, so int8 runtimes fuse every
+    residual add into a convolution epilogue instead of running float adds."""
+    m = enable_qat(Detector(cfg, 4, 128))
+    m.train()
+    with torch.no_grad():
+        m(torch.rand(2, 3, 128, 128))
+    path = tmp_path / "seg_int8.onnx"
+    export_onnx(m.for_deploy(), str(path), 128, int8=True)
+    g = onnx.load(str(path)).graph
+    producers = {o: n.op_type for n in g.node for o in n.output}
+    adds = [n for n in g.node if n.op_type == "Add"]
+    assert adds
+    for n in adds:
+        kinds = {producers.get(i) for i in n.input}
+        assert kinds == {"Conv", "DequantizeLinear"}, (n.name, kinds)
+
+
+def test_aux_migrates_legacy_rq_sum_ranges() -> None:
+    """QAT checkpoints written before top-down AuxBranch association stored the
+    (p4 + up2x(p5)) range on `aux.rq_sum`; loading migrates it onto `rq_p4`."""
+    m = enable_qat(Detector(SEG_KPT, 4))
+    sd = m.state_dict()
+    sd["aux.rq_p4.act_fq.mn"] = torch.tensor(-5.0)
+    sd["aux.rq_p4.act_fq.mx"] = torch.tensor(6.0)
+    sd["aux.rq_sum.act_fq.mn"] = torch.tensor(-21.0)
+    sd["aux.rq_sum.act_fq.mx"] = torch.tensor(22.5)
+    target = enable_qat(Detector(SEG_KPT, 4))
+    target.load_state_dict(sd, strict=True)
+    assert "aux.rq_sum.act_fq.mn" in sd  # caller's dict untouched
+    assert float(target.aux.rq_p4.act_fq.mn) == -21.0
+    assert float(target.aux.rq_p4.act_fq.mx) == 22.5
+
+
+def test_gather_anchors_matches_flatten_levels() -> None:
+    from mayaku.model.box import flatten_levels, gather_anchors
+
+    torch.manual_seed(0)
+    for b in (1, 3):
+        maps = [torch.randn(b, 7, h, w) for h, w in ((8, 10), (4, 5), (2, 3), (1, 2))]
+        flat = flatten_levels(maps, 7)
+        total = flat.shape[1]
+        img = torch.randint(0, b, (25,))
+        anc = torch.randint(0, total, (25,))
+        assert torch.equal(gather_anchors(maps, img, anc), flat[img, anc])
+        assert torch.equal(gather_anchors(maps[:1], img[:4], anc[:4].clamp(max=79)),
+                           flatten_levels(maps[:1], 7)[img[:4], anc[:4].clamp(max=79)])
+        empty = torch.zeros((0,), dtype=torch.long)
+        assert gather_anchors(maps, empty, empty).shape == (0, 7)
