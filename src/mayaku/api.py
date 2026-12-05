@@ -295,6 +295,7 @@ def evaluate(
     device: str = "auto",
     log: Callable[[str], None] = print,
     operating: bool = False,
+    details: bool = False,
 ) -> dict[str, Any]:
     """COCO metrics of a trained model on a split, measured the way it
     deploys: ``weights`` is anything `mayaku.from_pretrained` loads -- a
@@ -306,23 +307,56 @@ def evaluate(
     ``annotations``): ``top1`` and ``top5``. ``operating`` adds the
     prediction score threshold this split supports (``predict_conf`` with
     its ``predict_precision``, ``predict_recall`` and ``predict_f1``; see
-    `mayaku.engine.evaluation.operating_point`)."""
+    `mayaku.engine.evaluation.operating_point`).
+
+    ``details`` adds what the model gets right and wrong, class by class and
+    object by object, from the same pass (written to
+    ``<output_dir>/details.json``, while ``metrics.json`` stays flat):
+
+    * ``classes``: ``{name: {AP, AP50, AP75, precision, recall, f1, gt, tp,
+      fp, fn}}``, with ``segm_*`` / ``kpt_*`` AP for those heads.
+    * ``confusion``: ``{"labels", "matrix"}``, rows the true class and
+      columns the predicted one, "background" last.
+    * ``errors``: one record per mistake, ``{image_id, kind, class,
+      predicted_class, score, box, gt_box, ann_id, iou}`` with the split's
+      own ids and COCO ``[x, y, w, h]`` boxes. ``kind`` is "background",
+      "missed", "wrong_class", "localization" or "duplicate". The most
+      confident detection errors come first, then the largest missed
+      objects.
+    * ``details_conf``: the score threshold all of these are measured at,
+      the model's own prediction threshold (the one ``operating`` picks when
+      it is set), with one-to-one matching at IoU 0.5.
+
+    A classifier's details are its per-class precision / recall / F1, its
+    confusion matrix and its misclassified images (``file`` in place of
+    ``image_id``). Oriented-box models are not covered yet. See
+    `mayaku.engine.evaluation.error_analysis` for the matching rules."""
     runner = from_pretrained(weights, device=device)
     metrics: dict[str, Any]
     if runner.sidecar.get("task") == "classify":
         if annotations is not None:
             raise ValueError("a classifier is scored on class folders; pass images only")
-        metrics = evaluate_runner_classifier(runner, Path(images), log=log)
+        metrics = evaluate_runner_classifier(runner, Path(images), log=log, details=details)
     else:
         if annotations is None:
             raise ValueError("annotations (a COCO JSON) are required to score a detector")
         annotations, images = Path(annotations), Path(images)
         _check_split(annotations, images)
-        metrics = evaluate_runner(runner, images, annotations, log=log, operating=operating)
+        metrics = evaluate_runner(runner, images, annotations, log=log, operating=operating,
+                                  details=details)
     if output_dir is not None:
-        Path(output_dir).mkdir(parents=True, exist_ok=True)
-        (Path(output_dir) / "metrics.json").write_text(json.dumps(metrics, indent=2))
+        out = Path(output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        extra = {k: metrics[k] for k in _DETAIL_KEYS if k in metrics}
+        flat = {k: v for k, v in metrics.items() if k not in extra}
+        (out / "metrics.json").write_text(json.dumps(flat, indent=2))
+        if extra:
+            (out / "details.json").write_text(json.dumps(extra))
     return metrics
+
+
+# the keys `evaluate(details=True)` adds, kept out of metrics.json
+_DETAIL_KEYS = ("classes", "confusion", "errors", "details_conf")
 
 
 def tune_predict(

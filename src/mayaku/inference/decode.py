@@ -342,6 +342,24 @@ def decode(preds, metas, nc, reg_max, seg=False, kpt=0, d=DEPLOY, encode_mask=No
     return out
 
 
+def predict_boxes(preds, metas, sidecar, conf):
+    """What a prediction returns at score threshold `conf`, boxes only (no
+    masks or keypoints): the prediction decode (`predict_decode`) of a
+    batch's head outputs, one `Detections` per image in its original pixels.
+    Axis-aligned boxes; what evaluation reads to pick the threshold and
+    analyse errors."""
+    dec = sidecar["decode"]
+    d = dataclasses.replace(predict_decode(sidecar), conf=conf)
+    dets, _, _, _ = postprocess(host_side(preds), len(sidecar["class_names"]), dec["reg_max"], d,
+                                strides=tuple(dec.get("strides", STRIDES)))
+    out = []
+    for det, meta in zip(dets, metas, strict=True):
+        det = det.float().cpu()
+        out.append(Detections(unletterbox(det[:, :4], meta["ratio"], meta["pad"], meta["shape"]),
+                              det[:, 4], det[:, 5].long()))
+    return out
+
+
 def _decode_masks(grp, dets, idxs, points, stride, kflat, ms, metas, encode_mask):
     """Every image's masks, the whole batch at once (`masklib.box_masks`):
     per image a list of `encode_mask`'s encodings, or a (n, h, w) bool

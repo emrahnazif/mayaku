@@ -62,6 +62,50 @@ def test_train_writes_a_complete_run(run) -> None:
 
 
 @pytest.mark.slow
+def test_one_forward_pass_gives_what_a_prediction_returns(run, data) -> None:
+    """The prediction stream `evaluate` analyses, decoded at a low threshold
+    and cut at a higher one, is what a prediction at that threshold returns."""
+    p = mayaku.from_pretrained(run["final_weights"], device="cpu")
+    files = [str(data["val_images"] / f"{i:03d}.jpg") for i in range(4)]
+    pairs = p._eval_and_predict(files, 1e-4)
+    scores = torch.cat([low.scores for _, low in pairs]).sort().values
+    cut = float(scores[len(scores) // 2 - 1: len(scores) // 2 + 1].mean())   # between two scores
+    with pytest.warns(UserWarning):
+        direct = p.batch(files, conf=cut)
+    assert sum(len(d) for d in direct) > 0
+    for (ev, low), want in zip(pairs, direct, strict=True):
+        keep = low.scores >= cut
+        assert torch.equal(low.boxes[keep], want.boxes)
+        assert torch.equal(low.labels[keep], want.labels)
+        assert len(ev) >= len(want)
+
+
+@pytest.mark.slow
+def test_evaluate_details(run, data, tmp_path) -> None:
+    weights = run["final_weights"]
+    out = mayaku.evaluate(weights, annotations=data["val_annotations"],
+                          images=data["val_images"], output_dir=tmp_path, device="cpu",
+                          log=lambda *_: None, details=True)
+    flat = json.loads((tmp_path / "metrics.json").read_text())
+    assert flat == pytest.approx(run["metrics"]) and "classes" not in flat
+    details = json.loads((tmp_path / "details.json").read_text())
+    assert set(details) == {"classes", "confusion", "errors", "details_conf"}
+    assert set(out["classes"]) == {"c0", "c1", "c2", "c3"}
+    n_gt = len(json.loads(open(data["val_annotations"]).read())["annotations"])
+    assert sum(c["gt"] for c in out["classes"].values()) == n_gt
+    matrix = out["confusion"]["matrix"]
+    assert sum(map(sum, matrix[:-1])) == n_gt
+    found = sum(c["tp"] for c in out["classes"].values())
+    assert sum(e["kind"] == "missed" for e in out["errors"]) <= n_gt - found
+    # an exported artifact is analysed through its own runtime, to the same verdicts
+    onnx = mayaku.from_pretrained(weights, device="cpu").export("onnx", tmp_path / "m.onnx")
+    again = mayaku.evaluate(str(onnx), annotations=data["val_annotations"],
+                            images=data["val_images"], device="cpu", log=lambda *_: None,
+                            details=True)
+    assert again["confusion"] == out["confusion"]
+
+
+@pytest.mark.slow
 def test_resume_continues_the_run(run, data, tmp_path) -> None:
     import shutil
 
@@ -103,6 +147,13 @@ def test_cli(run, data, tmp_path) -> None:
     res = cli.invoke(app, ["eval", weights, "--annotations", data["val_annotations"],
                            "--images", str(data["val_images"]), "--device", "cpu"])
     assert res.exit_code == 0 and json.loads(res.output) == pytest.approx(run["metrics"])
+    res = cli.invoke(app, ["eval", weights, "--annotations", data["val_annotations"],
+                           "--images", str(data["val_images"]), "--device", "cpu",
+                           "--details", "--output", str(tmp_path / "ev")])
+    assert res.exit_code == 0, res.output
+    shown = json.loads(res.stdout)
+    assert "classes" in shown and "errors" not in shown and "confusion" not in shown
+    assert {"errors", "confusion"} <= set(json.loads((tmp_path / "ev" / "details.json").read_text()))
 
     onnx = tmp_path / "m.onnx"
     res = cli.invoke(app, ["export", "onnx", weights, "--output", str(onnx)])

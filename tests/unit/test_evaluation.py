@@ -287,14 +287,99 @@ def test_operating_point_picks_the_best_f1(tmp_path) -> None:
     assert got["predict_f1"] == pytest.approx(want[3])
 
 
-def test_operating_point_applies_the_prediction_nms_and_needs_enough_objects(tmp_path) -> None:
-    """A lower-scoring copy of each true box is removed by NMS at 0.5 and is
-    a false detection when NMS lets it through; a small split gives None."""
+def test_operating_point_counts_a_second_box_false_and_needs_enough_objects(tmp_path) -> None:
+    """The records are what a prediction returns: a second box on an object
+    found is a false detection; a small split gives None."""
     ann, results = _operating_split(tmp_path, 80)
     dup = [{**r, "bbox": [r["bbox"][0] + 2, *r["bbox"][1:]], "score": r["score"] * 0.95}
            for r in results if r["bbox"][1] == 10.0]
-    clean, loose = operating_point(ann, results + dup, 0.5), operating_point(ann, results + dup, 0.95)
-    assert clean == operating_point(ann, results)
-    assert loose["predict_precision"] < clean["predict_precision"]
+    clean, doubled = operating_point(ann, results), operating_point(ann, results + dup)
+    assert doubled["predict_precision"] < clean["predict_precision"]
     small, res = _operating_split(tmp_path, evlib.OPERATING_MIN_GT // 10 - 1)
     assert operating_point(small, res) is None
+
+
+def _split(tmp_path, objects):
+    """One 1000x1000 image (id 7) holding `objects`, ``(class_id, [x, y, w,
+    h])`` with ann ids 1, 2, ...; classes "a" (1), "b" (2), "c" (3)."""
+    import json
+    anns = [{"id": k + 1, "image_id": 7, "category_id": c, "bbox": b, "area": b[2] * b[3],
+             "iscrowd": 0} for k, (c, b) in enumerate(objects)]
+    path = tmp_path / "split.json"
+    path.write_text(json.dumps({
+        "images": [{"id": 7, "file_name": "7.jpg", "width": 1000, "height": 1000}],
+        "annotations": anns,
+        "categories": [{"id": i + 1, "name": n} for i, n in enumerate("abc")]}))
+    return str(path)
+
+
+def _det(c, box, s):
+    return {"image_id": 7, "category_id": c, "bbox": box, "score": s}
+
+
+def test_error_analysis_names_every_kind_of_mistake(tmp_path) -> None:
+    ann = _split(tmp_path, [(1, [0, 0, 100, 100]),        # 1: found
+                            (1, [200, 0, 100, 100]),      # 2: found as "b"
+                            (2, [400, 0, 100, 100]),      # 3: found loosely
+                            (3, [600, 0, 100, 100]),      # 4: missed, small
+                            (3, [0, 600, 300, 300])])     # 5: missed, large
+    res = [_det(1, [0, 0, 100, 100], 0.9),
+           _det(1, [0, 0, 100, 102], 0.8),                # a second box on 1
+           _det(2, [200, 0, 100, 100], 0.7),
+           _det(2, [450, 0, 100, 100], 0.6),              # IoU 1/3 with 3
+           _det(1, [800, 800, 50, 50], 0.95),             # on nothing
+           _det(3, [600, 0, 100, 100], 0.2)]              # under the threshold
+    out = evlib.error_analysis(ann, res, ["a", "b", "c"], conf=0.3)
+    errs = out["errors"]
+    assert [e["kind"] for e in errs] == ["background", "duplicate", "wrong_class",
+                                         "localization", "missed", "missed"]
+    assert [e["ann_id"] for e in errs] == [None, 1, 2, 3, 5, 4]
+    wrong = errs[2]
+    assert wrong["class"] == "a" and wrong["predicted_class"] == "b" and wrong["iou"] == 1.0
+    assert errs[3]["iou"] == pytest.approx(1 / 3, abs=1e-3)
+    assert errs[0]["box"] == [800, 800, 50, 50] and errs[4]["gt_box"] == [0, 600, 300, 300]
+    assert out["confusion"]["labels"] == ["a", "b", "c", "background"]
+    # rows true, columns predicted: each object once in its row, each detection once in its column
+    assert out["confusion"]["matrix"] == [[1, 1, 0, 0],
+                                          [0, 0, 0, 1],
+                                          [0, 0, 0, 2],
+                                          [2, 1, 0, 0]]
+    a, b = out["classes"]["a"], out["classes"]["b"]
+    assert (a["gt"], a["tp"], a["fp"], a["fn"]) == (2, 1, 2, 1)
+    assert a["precision"] == pytest.approx(1 / 3) and a["recall"] == 0.5
+    assert a["f1"] == pytest.approx(0.4)
+    assert (b["tp"], b["fp"], b["fn"], b["precision"]) == (0, 2, 1, 0.0)
+    assert out["classes"]["c"]["precision"] is None
+
+
+def test_coco_ap_per_class(ds) -> None:
+    raw = []
+    for i in range(len(ds)):
+        labels = torch.from_numpy(ds.labels[i])
+        raw += to_coco(_as_detections(labels[labels[:, 0] != 2]), ds.ids[i], ds.cat_ids)
+    out = coco_ap(ds.ann_path, raw, names=ds.class_names)
+    assert out["classes"]["c0"] == {"AP": 1.0, "AP50": 1.0, "AP75": 1.0}
+    assert out["classes"]["c2"]["AP"] == 0.0
+    assert out["AP"] == pytest.approx(sum(c["AP"] for c in out["classes"].values()) / 4)
+
+
+def test_perfect_predictions_score_and_analyse_clean(ds) -> None:
+    dets = [(ds.ids[i], _as_detections(torch.from_numpy(ds.labels[i]))) for i in range(len(ds))]
+    out = score(ds.ann_path, dets, ds.cat_ids, names=ds.class_names)
+    assert all(c["AP"] > 0.999 for c in out["classes"].values())
+    records = [r for i, d in dets for r in to_coco(d, i, ds.cat_ids)]
+    found = evlib.error_analysis(ds.ann_path, records, ds.class_names, 0.4)
+    assert found["errors"] == []
+    assert all(c["recall"] == 1.0 and c["fp"] == 0 for c in found["classes"].values())
+    n = sum(len(x) for x in ds.labels)
+    assert sum(sum(r) for r in found["confusion"]["matrix"]) == n
+
+
+def test_classifier_details() -> None:
+    probs = torch.tensor([[0.9, 0.1], [0.2, 0.8], [0.6, 0.4], [0.3, 0.7]])
+    labels = torch.tensor([0, 1, 1, 1])
+    out = evlib.classifier_details(probs, labels, ["x", "y"], ["0", "1", "2", "3"])
+    assert out["confusion"]["matrix"] == [[1, 0], [1, 2]]
+    assert out["classes"]["x"]["precision"] == 0.5 and out["classes"]["y"]["recall"] == 2 / 3
+    assert out["errors"] == [{"file": "2", "kind": "wrong_class", "class": "y",
+                              "predicted_class": "x", "score": 0.6}]

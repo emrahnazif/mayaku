@@ -131,3 +131,8 @@ def test_train_predict_evaluate_export(folders, tmp_path) -> None:
     a = evaluate(res["final_weights"], images=val_dir, device="cpu", log=lambda *_: None)
     b = evaluate(str(onnx), images=val_dir, device="cpu", log=lambda *_: None)
     assert a == b == res["metrics"]
+    d = evaluate(str(onnx), images=val_dir, device="cpu", log=lambda *_: None, details=True)
+    assert set(d["classes"]) == set(p.class_names)
+    n = sum(map(sum, d["confusion"]["matrix"]))
+    assert n == sum(c["gt"] for c in d["classes"].values())
+    assert len(d["errors"]) == n - sum(c["tp"] for c in d["classes"].values())

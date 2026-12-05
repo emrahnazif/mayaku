@@ -1,9 +1,9 @@
 # Evaluate a model: COCO metrics and accuracy
 
 <!--
-summary: Score a checkpoint or exported file on a labeled split, and what every metric key means.
+summary: Score a checkpoint or exported file on a labeled split, what every metric key means, and how to see per-class results, the confusion matrix and every mistake.
 label: Evaluation
-keywords: mayaku, evaluation, coco metrics, mean average precision, pycocotools
+keywords: mayaku, evaluation, coco metrics, mean average precision, pycocotools, per-class ap, confusion matrix, false positives, error analysis
 -->
 
 `mayaku.evaluate` (command line: `mayaku eval`) scores a trained model on a labeled split. Detectors get COCO metrics computed by pycocotools. Classifiers get top-1 and top-5 accuracy.
@@ -39,9 +39,10 @@ The model is scored with its recorded post-processing, which by default uses a s
 | `weights` | positional `WEIGHTS` | The model to score. |
 | `annotations` | `--annotations` | COCO JSON of the split. Required for detectors. Leave it out for classifiers. |
 | `images` | `--images` | Image directory, or the class-folder root for a classifier. |
-| `output_dir` | `--output` | If given, `metrics.json` is written there. |
+| `output_dir` | `--output` | If given, `metrics.json` is written there (and `details.json` with `details`). |
 | `device` | `--device` | `auto`, `cuda`, `mps` or `cpu`. |
 | `log` | none | Function that receives progress lines. Default `print`. |
+| `details` | `--details` | Add per-class metrics, the confusion matrix and the list of mistakes. See [Per-class results and mistakes](#per-class-results-and-mistakes). |
 
 The split must have the same number of categories as the model has classes. Otherwise evaluation stops with `the model has N classes and <file> has M`.
 
@@ -98,6 +99,71 @@ mayaku eval runs/cls/train/best.pt --images data/test
 | `top1` | Fraction of images whose most likely class is correct |
 | `top5` | Fraction of images whose correct class is among the five most likely. With five classes or fewer, this is always 1.0. |
 
+## Per-class results and mistakes
+
+One AP number hides which classes fail and why. `details=True` adds three things to the result, computed in the same pass:
+
+```python
+from mayaku import evaluate
+
+m = evaluate("runs/mayaku-n-det/train/best.pt", details=True, output_dir="results",
+             annotations="data/test/_annotations.coco.json", images="data/test")
+
+for name, c in m["classes"].items():
+    print(f"{name:12} AP {c['AP']:.3f}  precision {c['precision']:.2f}  recall {c['recall']:.2f}")
+
+worst = m["errors"][:20]          # the most confident mistakes first
+```
+
+```bash
+mayaku eval best.pt --annotations data/test/_annotations.coco.json --images data/test \
+  --details --output results/
+```
+
+| Key | What it holds |
+|---|---|
+| `classes` | One entry per class name: `AP`, `AP50`, `AP75` (plus `segm_*` / `kpt_*` AP for those heads), and `precision`, `recall`, `f1`, `gt`, `tp`, `fp`, `fn`. |
+| `confusion` | `{"labels": [...], "matrix": [[...]]}`: rows are the true class, columns the predicted class, with `background` as the last label. |
+| `errors` | One record per mistake (below). |
+| `details_conf` | The score threshold the counts, the matrix and the errors are measured at. |
+
+`metrics.json` keeps only the flat metrics. With `output_dir`, the details go to `details.json` next to it. The command line prints the metrics and `classes`, and writes the error list and the confusion matrix only to `details.json`.
+
+### Measured as the model predicts
+
+The AP values come from the usual COCO evaluation. The counts, the matrix and the errors describe what the model actually outputs: detections at its own [prediction threshold](/docs/deployment/prediction.md#the-score-threshold) (the one `operating=True` picks, when you pass it), after its prediction NMS, with one class per box. Each detection is matched to at most one object at IoU 0.5.
+
+A class with no objects in the split has `None` for its AP and recall. A class the model never predicts has `None` for its precision.
+
+### The confusion matrix
+
+Every object counts once in its row, every detection once in its column. A found object adds 1 on the diagonal. A missed object adds 1 in the `background` column. A detection of nothing adds 1 in the `background` row. An object found under the wrong class adds 1 in the cell of its true row and predicted column. Those are the only off-diagonal cells outside `background`.
+
+### The errors
+
+Each record is:
+
+```python
+{"image_id": 42, "kind": "background", "class": None, "predicted_class": "dog",
+ "score": 0.91, "box": [x, y, w, h], "gt_box": None, "ann_id": None, "iou": None}
+```
+
+`image_id` and `ann_id` are the ids in your COCO JSON. Boxes are COCO `[x, y, width, height]` in original image pixels: `box` is the detection and `gt_box` the object it is about. `kind` follows the error types of [TIDE](https://dbolya.github.io/tide/):
+
+| `kind` | Meaning |
+|---|---|
+| `background` | A detection that fits none of the kinds below, usually one on nothing at all. Often a **missing label** in the data, not a model mistake: the most confident ones are worth checking first. |
+| `wrong_class` | A detection on an object (IoU 0.5 or more) of another class. |
+| `localization` | A detection of the right class whose box is off: IoU from 0.1 to 0.5 with its object. |
+| `duplicate` | A second detection on an object already found. |
+| `missed` | An object no detection found. `box`, `score` and `predicted_class` are `None`. |
+
+The list starts with the detection errors, highest score first, then the missed objects, largest first. A missed object that a wrong-class or badly placed detection already covers is reported once, under that detection.
+
+For a classifier, `details=True` gives per-class `precision`, `recall`, `f1`, `gt`, `tp`, `fp` and `fn`, the confusion matrix (no background), and one `wrong_class` record per misclassified image, with `file` in place of `image_id`.
+
+Oriented-box models are not supported by `details` yet.
+
 ## Evaluation during training
 
-When you pass a validation split to `train`, the model is evaluated after every epoch with the same metrics. Results go to `train/log.jsonl`, the best epoch to `train/best.json`, and the final evaluation of `best.pt` to `eval/metrics.json`. See [Training](/docs/data-and-training/training.md#validation).
+When you pass a validation split to `train`, the model is evaluated after every epoch with the same metrics, plus per-class AP, AP50 and AP75 under `classes`. Results go to `train/log.jsonl`, the best epoch to `train/best.json`, and the final evaluation of `best.pt` to `eval/metrics.json`. See [Training](/docs/data-and-training/training.md#validation).

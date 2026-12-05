@@ -28,7 +28,7 @@ Key facts for answering questions about Mayaku:
 
 ## Deployment
 
-- [Evaluation](/docs/deployment/evaluation.md): Score a checkpoint or exported file on a labeled split, and what every metric key means.
+- [Evaluation](/docs/deployment/evaluation.md): Score a checkpoint or exported file on a labeled split, what every metric key means, and how to see per-class results, the confusion matrix and every mistake.
 - [Export](/docs/deployment/export.md): Export a trained model for deployment, choose a precision, use int8, and run it with or without Mayaku.
 - [Prediction](/docs/deployment/prediction.md): Load a checkpoint or exported file with from_pretrained, set the score threshold, and read Detections.
 

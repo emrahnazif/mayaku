@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `mayaku.evaluate(..., details=True)` (command line: `mayaku eval --details`) shows where a model
+  fails, computed in the same pass as the metrics: per-class AP, precision, recall, F1 and counts
+  (`classes`), a confusion matrix with a background row and column (`confusion`), and every
+  mistake (`errors`) using the split's own image and annotation ids, classified with the TIDE
+  error types (background, wrong class, localization, duplicate, missed), most confident first.
+  Counts and errors are measured at the model's prediction threshold, as it actually predicts. They
+  are written to `details.json` beside `metrics.json`. Classifiers get per-class metrics, a
+  confusion matrix and their misclassified images.
+- Each epoch's validation record in `log.jsonl` now includes per-class AP, AP50 and AP75
+  (`classes`).
 - Checkpoints (`last.pt`, `best.pt`) are now written atomically, so a program loading `last.pt`
   while training runs never reads a half-written file.
 

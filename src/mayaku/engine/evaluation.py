@@ -11,6 +11,7 @@ import contextlib
 import functools
 import io
 import types
+from typing import Any
 
 import numpy as np
 import torch
@@ -204,15 +205,21 @@ def has_masks(ann_path):
     return any(a.get("segmentation") for a in ground_truth(ann_path).dataset["annotations"])
 
 
-def coco_ap(ann_path, results, iou_type="bbox", k=0):
+def coco_ap(ann_path, results, iou_type="bbox", k=0, names=None):
     """COCO metrics for a list of result records; `iou_type` is bbox, segm or
     keypoints (with `k` keypoints per instance). Keypoints report ten
     numbers, not twelve. Box records
     that carry an "rbox" are oriented boxes, scored by their exact rotated
-    IoU against the ground truth's polygons (`rotated_eval`)."""
+    IoU against the ground truth's polygons (`rotated_eval`). With `names`
+    (class names in dense class order) the result also holds "classes":
+    ``{name: {"AP", "AP50", "AP75"}}`` from the same evaluation, None for a
+    class with no ground truth in the split."""
     stats = KPT_STATS if iou_type == "keypoints" else STATS
     if not results:
-        return dict.fromkeys(stats, 0.0)
+        out: dict = dict.fromkeys(stats, 0.0)
+        if names is not None:
+            out["classes"] = {n: dict.fromkeys(CLASS_AP, 0.0) for n in names}
+        return out
     gt = ground_truth(ann_path)
     rotated = iou_type == "bbox" and "rbox" in results[0]
     with contextlib.redirect_stdout(io.StringIO()):
@@ -230,58 +237,110 @@ def coco_ap(ann_path, results, iou_type="bbox", k=0):
         e.accumulate()
         e.summarize()
     # faster-coco-eval keeps extra numbers after COCO's own
-    return dict(zip(stats, [float(v) for v in e.stats[:len(stats)]], strict=True))
+    out = dict(zip(stats, [float(v) for v in e.stats[:len(stats)]], strict=True))
+    if names is not None:
+        out["classes"] = class_ap(e, dict(zip(sorted(gt.getCatIds()), names, strict=True)))
+    return out
 
 
-def operating_point(ann_path, results, iou=0.5):
-    """The prediction score threshold for box result records on `ann_path`,
-    as ``{"predict_conf", "predict_precision", "predict_recall",
-    "predict_f1"}``, or None when the split has fewer than
-    `OPERATING_MIN_GT` objects.
+# what `class_ap` reports per class: AP over every IoU threshold, then at 0.5 and 0.75
+CLASS_AP = ("AP", "AP50", "AP75")
 
-    The records are a COCO evaluation's (every detection down to its low
-    threshold), so one pass gives precision and recall at every threshold:
-    per image, NMS at the prediction's `iou`, then each detection in score
-    order matches the unmatched same-class object it overlaps most at IoU
-    >= 0.5 or counts as false. Greedy in score order, a detection's match
-    never depends on the lower-scoring ones a threshold drops. Crowd
-    regions are left out. The pick is the `OPERATING_GRID` value with the
-    best F1, the higher one on a tie."""
-    from torchvision.ops import box_convert, box_iou
 
-    from mayaku.backends.ops.nms import batched_nms
+def class_ap(e, names):
+    """Per-class AP, AP50 and AP75 out of an accumulated COCOeval, keyed by
+    the class names `names` gives for its category ids: its precision array
+    is (IoU thresholds, recall points, classes, area ranges, max
+    detections); the "all" area range at the largest max-detections setting
+    is what the summary AP averages. A class the evaluation left out
+    (keypoints score only the classes that carry them) is absent, one
+    without ground truth in the split None."""
+    prec = np.asarray(e.eval["precision"])
+    thr = np.asarray(e.params.iouThrs)
+    pick = dict(zip(CLASS_AP, (slice(None), np.isclose(thr, 0.5), np.isclose(thr, 0.75)),
+                    strict=True))
+
+    def mean(p):
+        p = p[p > -1]
+        return float(p.mean()) if p.size else None
+
+    return {names[c]: {k: mean(prec[t, :, j, 0, -1]) for k, t in pick.items()}
+            for j, c in enumerate(e.params.catIds)}
+
+
+def _xyxy(boxes):
+    """COCO [x, y, w, h] lists -> an (n, 4) xyxy float tensor."""
+    from torchvision.ops import box_convert
+
+    return box_convert(torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4), "xywh", "xyxy")
+
+
+def _prediction_view(ann_path, predicted, lo):
+    """Every image of `ann_path` as a prediction sees it: the box records of
+    the model's prediction decode (`Runner._eval_and_predict`) scoring >=
+    `lo`, highest score first, against the image's objects, crowd regions
+    left out. Yields ``(image_id, objects, records, scores, classes, iou,
+    object_classes)``: classes dense, `iou` (records, objects)."""
+    from torchvision.ops import box_iou
 
     gt = ground_truth(ann_path)
-    anns = {i: [a for a in gt.imgToAnns[i] if not a.get("iscrowd", 0)] for i in gt.imgs}
-    n_gt = sum(map(len, anns.values()))
+    index = {c: i for i, c in enumerate(sorted(gt.getCatIds()))}
+    dets: dict[int, list] = {}
+    for r in predicted:
+        if r["score"] >= lo:
+            dets.setdefault(r["image_id"], []).append(r)
+    for img_id in gt.imgs:
+        g = [a for a in gt.imgToAnns[img_id] if not a.get("iscrowd", 0)]
+        rows = sorted(dets.get(img_id, []), key=lambda r: -r["score"])
+        yield (img_id, g, rows, np.array([r["score"] for r in rows], np.float32),
+               np.array([index[r["category_id"]] for r in rows], np.int64),
+               box_iou(_xyxy([r["bbox"] for r in rows]), _xyxy([a["bbox"] for a in g])).numpy(),
+               np.array([index[a["category_id"]] for a in g], np.int64))
+
+
+def _take(u, want, lo, label, taken, kind, obj):
+    """One greedy matching pass: each detection still unlabelled in `kind`,
+    in score order, takes the free object (`taken` < 0) it overlaps most
+    among `want` at IoU >= `lo`, recording `label`, the object in `obj` and
+    itself in `taken`."""
+    for j in range(len(kind)):
+        if kind[j] is not None:
+            continue
+        row = np.where((taken < 0) & want[j], u[j], -1.0)
+        if row.size and row.max() >= lo:
+            k = int(row.argmax())
+            taken[k], kind[j], obj[j] = j, label, k
+
+
+def _match(u, want, lo=0.5):
+    """`_take` from a clean slate: ``(taken, kind, obj)`` after one pass."""
+    taken, kind, obj = np.full(u.shape[1], -1), [None] * len(u), [-1] * len(u)
+    _take(u, want, lo, "tp", taken, kind, obj)
+    return taken, kind, obj
+
+
+def operating_point(ann_path, predicted):
+    """The prediction score threshold for `ann_path`, as ``{"predict_conf",
+    "predict_precision", "predict_recall", "predict_f1"}``, or None when the
+    split has fewer than `OPERATING_MIN_GT` objects.
+
+    `predicted` are the box records of the model's prediction decode down to
+    the grid's lowest threshold, so one pass gives precision and recall at
+    every threshold: per image, each detection in score order matches the
+    unmatched same-class object it overlaps most at IoU >= 0.5 or counts as
+    false. Greedy in score order, a detection's match never depends on the
+    lower-scoring ones a threshold drops. Crowd regions are left out. The
+    pick is the `OPERATING_GRID` value with the best F1, the higher one on a
+    tie."""
+    gt = ground_truth(ann_path)
+    n_gt = sum(not a.get("iscrowd", 0) for i in gt.imgs for a in gt.imgToAnns[i])
     if n_gt < OPERATING_MIN_GT:
         return None
-    dets: dict[int, list] = {}
-    for r in results:
-        if r["score"] >= OPERATING_GRID[0]:
-            dets.setdefault(r["image_id"], []).append(r)
-
-    def xyxy(rows):
-        return box_convert(torch.tensor([r["bbox"] for r in rows], dtype=torch.float32).reshape(-1, 4),
-                           "xywh", "xyxy")
-
     scores, hits = [], []
-    for img_id, rows in dets.items():
-        box, sc = xyxy(rows), torch.tensor([r["score"] for r in rows], dtype=torch.float32)
-        cat = torch.tensor([r["category_id"] for r in rows])
-        keep = batched_nms(box, sc, cat, iou)            # by score, highest first
-        box, sc, cat = box[keep], sc[keep], cat[keep]
-        g = anns.get(img_id, [])
-        same = cat[:, None] == torch.tensor([a["category_id"] for a in g], dtype=cat.dtype)[None]
-        u = (box_iou(box, xyxy(g)) * same).numpy()
-        taken = np.zeros(u.shape[1], bool)
-        for j in range(len(box)):
-            row = np.where(taken, 0.0, u[j])
-            hit = u.shape[1] > 0 and row.max() >= 0.5
-            if hit:
-                taken[row.argmax()] = True
-            hits.append(hit)
-        scores.append(sc.numpy())
+    for _, _, _, sc, cat, u, gcls in _prediction_view(ann_path, predicted, OPERATING_GRID[0]):
+        _, kind, _ = _match(u, cat[:, None] == gcls[None])
+        hits += [k == "tp" for k in kind]
+        scores.append(sc)
     s = np.concatenate(scores) if scores else np.zeros(0, np.float32)
     order = np.argsort(-s, kind="stable")
     s, tp = s[order], np.cumsum(np.asarray(hits, bool)[order])
@@ -294,14 +353,109 @@ def operating_point(ann_path, results, iou=0.5):
     return {"predict_conf": t, "predict_precision": p, "predict_recall": r, "predict_f1": float(f)}
 
 
-def score(ann_path, detections, cat_ids, seg=False, kpt=0, kpt_ann_path=None, operating=None):
+# `error_analysis`: below this IoU with every object a false detection is
+# background; between it and 0.5 with an object of its class it is a
+# localization error (TIDE's background threshold, Bolya et al. 2020)
+BACKGROUND_IOU = 0.1
+
+
+def error_analysis(ann_path, predicted, names, conf):
+    """What a model gets right and wrong at its prediction threshold: the
+    box records of its prediction decode on `ann_path` scoring >= `conf`
+    (`_prediction_view`). `names` are the class names in dense class
+    order.
+
+    Matching is one-to-one at IoU 0.5, in three passes per image, each
+    greedy in score order over what the previous left: a detection on an
+    object of its class is a true positive; a detection on an object of
+    another class is a "wrong_class" error and takes that object; a
+    detection overlapping an object of its class at IoU >=
+    `BACKGROUND_IOU` is a "localization" error and takes it. What is left:
+    a detection on an object already taken is a "duplicate" (or
+    "wrong_class", the object being another class), any other is
+    "background"; an object nobody took is "missed".
+
+    Returns ``{"classes": {name: {precision, recall, f1, gt, tp, fp, fn}},
+    "confusion": {"labels", "matrix"}, "errors": [...]}``. The matrix rows
+    are the true class and its columns the predicted one, with "background"
+    last: every object counts once in its row and every detection once in
+    its column, so only "wrong_class" pairs leave the diagonal and the
+    background column. Errors carry the split's own ``image_id`` and
+    ``ann_id`` and COCO ``[x, y, w, h]`` boxes; detection errors come first,
+    highest score first, then missed objects, largest first."""
+    nc = len(names)
+    matrix = np.zeros((nc + 1, nc + 1), np.int64)
+    errors: list[dict] = []
+    for img_id, g, rows, sc, cat, u, gcls in _prediction_view(ann_path, predicted, conf):
+        same = cat[:, None] == gcls[None]
+        taken, kind, obj = _match(u, same)
+        _take(u, ~same, 0.5, "wrong_class", taken, kind, obj)
+        _take(u, same, BACKGROUND_IOU, "localization", taken, kind, obj)
+        for j, r in enumerate(rows):
+            if kind[j] is None:          # on an object already taken, or on nothing
+                row = np.where(taken >= 0, u[j], -1.0)
+                if row.size and row.max() >= 0.5:
+                    obj[j] = int(row.argmax())
+                    kind[j] = "duplicate" if same[j, obj[j]] else "wrong_class"
+                else:
+                    kind[j] = "background"
+            k = obj[j]
+            # an object and the detection that found it, right class or wrong, pair up
+            paired = k >= 0 and taken[k] == j and kind[j] in ("tp", "wrong_class")
+            matrix[gcls[k] if paired else nc, cat[j]] += 1
+            if kind[j] != "tp":
+                a = g[k] if k >= 0 else None
+                errors.append(_error(img_id, kind[j], a, names, gcls[k],
+                                     predicted_class=names[cat[j]],
+                                     score=round(float(sc[j]), 4),
+                                     box=[round(v, 2) for v in r["bbox"]],
+                                     iou=None if a is None else round(float(u[j, k]), 4)))
+        for k, a in enumerate(g):
+            j = taken[k]
+            if j < 0:
+                errors.append(_error(img_id, "missed", a, names, gcls[k]))
+            if j < 0 or kind[j] == "localization":
+                matrix[gcls[k], nc] += 1
+    errors.sort(key=lambda e: (0, -e["score"]) if e["kind"] != "missed"
+                else (1, -e["gt_box"][2] * e["gt_box"][3]))
+    return {"classes": _class_counts(matrix, names),
+            "confusion": {"labels": [*names, "background"], "matrix": matrix.tolist()},
+            "errors": errors}
+
+
+def _error(image_id, kind, obj, names, obj_class, **detection):
+    """One `error_analysis` record: the object it is about (None for a
+    detection on nothing) and the detection's fields (none for a miss)."""
+    return {"image_id": image_id, "kind": kind,
+            "class": None if obj is None else names[obj_class],
+            "predicted_class": None, "score": None, "box": None,
+            "gt_box": None if obj is None else obj["bbox"],
+            "ann_id": None if obj is None else obj["id"],
+            "iou": None, **detection}
+
+
+def _class_counts(matrix, names):
+    """Per-class precision, recall, F1 and counts from a confusion matrix
+    (rows the true class, columns the predicted one; a background row and
+    column past the classes count as misses and false detections). None
+    where a ratio has nothing to divide by."""
+    m = np.asarray(matrix)
+    tp, n_gt, n_pred = np.diag(m).tolist(), m.sum(1).tolist(), m.sum(0).tolist()
+    return {n: {"precision": tp[i] / n_pred[i] if n_pred[i] else None,
+                "recall": tp[i] / n_gt[i] if n_gt[i] else None,
+                "f1": 2 * tp[i] / (n_gt[i] + n_pred[i]) if n_gt[i] + n_pred[i] else None,
+                "gt": n_gt[i], "tp": tp[i], "fp": n_pred[i] - tp[i], "fn": n_gt[i] - tp[i]}
+            for i, n in enumerate(names)}
+
+
+def score(ann_path, detections, cat_ids, seg=False, kpt=0, kpt_ann_path=None, names=None):
     """COCO metrics for `(image_id, Detections)` pairs: box AP, plus mask AP
     under "segm_" and keypoint AP under "kpt_" when the model has those heads
     (mask AP only when the ground truth has masks).
     Keypoints are scored against `kpt_ann_path` when the file is separate.
     Oriented boxes (detections with `rboxes`) are scored by their rotated
-    IoU. `operating`, a prediction NMS IoU, adds the prediction threshold
-    `operating_point` picks with it (axis-aligned boxes only)."""
+    IoU. `names` (class names in dense order) adds "classes", per-class AP
+    for each head scored (`class_ap`)."""
     seg = seg and has_masks(ann_path)
     results, segm, kpts = [], [], []
     for image_id, det in detections:
@@ -310,15 +464,26 @@ def score(ann_path, detections, cat_ids, seg=False, kpt=0, kpt_ann_path=None, op
             segm += to_coco_segm(det, image_id, cat_ids)
         if kpt:
             kpts += to_coco_kpt(det, image_id, cat_ids)
-    out = coco_ap(ann_path, results)
-    if operating is not None and results and "rbox" not in results[0]:
-        out.update(operating_point(ann_path, results, operating) or {})
+    heads = [("", ann_path, results, "bbox", 0)]
     if seg:
-        out.update({"segm_" + k: v for k, v in coco_ap(ann_path, segm, "segm").items()})
+        heads.append(("segm_", ann_path, segm, "segm", 0))
     if kpt:
-        out.update({"kpt_" + k: v for k, v in
-                    coco_ap(kpt_ann_path or ann_path, kpts, "keypoints", k=kpt).items()})
+        heads.append(("kpt_", kpt_ann_path or ann_path, kpts, "keypoints", kpt))
+    out: dict = {}
+    classes: dict = {}
+    for prefix, path, recs, iou_type, k in heads:
+        m = coco_ap(path, recs, iou_type, k=k, names=names)
+        _merge(classes, m.pop("classes", {}), prefix)
+        out.update({prefix + key: v for key, v in m.items()})
+    if classes:
+        out["classes"] = classes
     return out
+
+
+def _merge(classes, more, prefix):
+    """Per-class numbers of another head (or the error counts) into `classes`."""
+    for n, v in more.items():
+        classes.setdefault(n, {}).update({prefix + k: x for k, x in v.items()})
 
 
 def accuracy(probs, labels):
@@ -326,6 +491,26 @@ def accuracy(probs, labels):
     top = probs.topk(min(5, probs.shape[1]), 1).indices
     hit = top == labels[:, None]
     return {"top1": float(hit[:, 0].float().mean()), "top5": float(hit.any(1).float().mean())}
+
+
+def classifier_details(probs, labels, names, files):
+    """A classifier's per-class precision, recall and F1, its confusion
+    matrix (rows the true class, columns the top-1 prediction) and the
+    misclassified images, most confident first."""
+    pred = probs.argmax(1)
+    labels = labels.long()
+    matrix = torch.zeros(len(names), len(names), dtype=torch.int64)
+    matrix.index_put_((labels, pred), torch.ones(len(pred), dtype=torch.int64), accumulate=True)
+    wrong = (pred != labels).nonzero().flatten()
+    conf = probs.gather(1, pred[:, None]).squeeze(1)
+    errors = [{"file": str(files[i]), "kind": "wrong_class", "class": names[t],
+               "predicted_class": names[p], "score": round(c, 4)}
+              for i, t, p, c in zip(wrong.tolist(), labels[wrong].tolist(), pred[wrong].tolist(),
+                                    conf[wrong].tolist(), strict=True)]
+    errors.sort(key=lambda e: -e["score"])
+    return {"classes": _class_counts(matrix.numpy(), names),
+            "confusion": {"labels": list(names), "matrix": matrix.tolist()},
+            "errors": errors}
 
 
 @torch.no_grad()
@@ -383,19 +568,23 @@ def evaluate(model, dataset, device="cpu", batch=16, workers=0, d=DEPLOY):
 
     try:
         return score(dataset.ann_path, detections(), dataset.cat_ids, seg, kpt,
-                     dataset.kpt_ann_path)
+                     dataset.kpt_ann_path, names=dataset.class_names)
     finally:
         model.train(was_training)
 
 
 def evaluate_runner(runner, images, annotations, batch=16, log=None,
-                    operating=False) -> dict[str, float]:
+                    operating=False, details=False) -> dict[str, Any]:
     """COCO metrics for a deployed detector -- a `mayaku.inference.Runner`,
     so a checkpoint and its exported artifacts score through their own
     preprocessing, graph and precision -- on the split `annotations` /
-    `images`. `log` receives a progress line every 100 batches; `operating`
-    adds the prediction threshold picked at the model's own prediction NMS
-    (`score`)."""
+    `images`. `log` receives a progress line every 100 batches.
+
+    `operating` and `details` read what a prediction returns, decoded from
+    the same forward pass (`Runner._eval_and_predict`): `operating` adds the
+    prediction threshold `operating_point` picks (axis-aligned boxes only);
+    `details` adds per-class AP and `error_analysis` at that threshold, else
+    at the model's own, as "details_conf", its counts joining "classes"."""
     import os
 
     ann = str(annotations)
@@ -404,27 +593,52 @@ def evaluate_runner(runner, images, annotations, batch=16, log=None,
     if len(runner.class_names) != len(cat_ids):
         raise ValueError(f"the model has {len(runner.class_names)} classes and "
                          f"{annotations} has {len(cat_ids)}")
+    obb = bool(runner.sidecar.get("obb"))
+    if details and obb:
+        raise ValueError("details cover axis-aligned boxes; oriented boxes are not supported yet")
     ids = list(gt.imgs)
     files = [os.path.join(images, gt.imgs[i]["file_name"]) for i in ids]
     kp = runner.sidecar["keypoints"]
+    predict = predict_decode(runner.sidecar)
+    operating = operating and not obb
+    # what a prediction returns, down to the lowest threshold that is read
+    floor = min(OPERATING_GRID[0], predict.conf) if operating else predict.conf
+    predicted: list[dict] = []
 
     def detections():
         for i in range(0, len(files), batch):
             if log and i and i % (100 * batch) == 0:
                 log("eval %d/%d" % (i, len(files)))
-            yield from zip(ids[i:i + batch], runner.batch(files[i:i + batch], encode_mask=rle_crops,
-                                                       decode="eval"),
-                           strict=True)
+            chunk, chunk_ids = files[i:i + batch], ids[i:i + batch]
+            if not (operating or details):
+                yield from zip(chunk_ids, runner.batch(chunk, encode_mask=rle_crops,
+                                                       decode="eval"), strict=True)
+                continue
+            for image_id, (ev, pr) in zip(chunk_ids, runner._eval_and_predict(chunk, floor, rle_crops),
+                                          strict=True):
+                predicted.extend(to_coco(pr, image_id, cat_ids))
+                yield image_id, ev
 
-    return score(ann, detections(), cat_ids,
-                 seg=runner.sidecar["mask"] is not None, kpt=kp["num"] if kp else 0,
-                 operating=predict_decode(runner.sidecar).iou if operating else None)
+    names = list(runner.class_names)
+    out = score(ann, detections(), cat_ids, seg=runner.sidecar["mask"] is not None,
+                kpt=kp["num"] if kp else 0, names=names if details else None)
+    if operating:
+        out.update(operating_point(ann, predicted) or {})
+    if details:
+        conf = out.get("predict_conf", predict.conf)
+        found = error_analysis(ann, predicted, names, conf)
+        classes = out.pop("classes")
+        _merge(classes, found.pop("classes"), "")
+        out.update(details_conf=conf, **found, classes=classes)
+    return out
 
 
-def evaluate_runner_classifier(runner, images, batch=16, log=None) -> dict[str, float]:
+def evaluate_runner_classifier(runner, images, batch=16, log=None,
+                               details=False) -> dict[str, Any]:
     """Top-1 / top-5 accuracy of a deployed classifier (a `Runner` whose
     sidecar says `task: classify`) on the class-folder split `images`,
-    through its own preprocessing, graph and precision."""
+    through its own preprocessing, graph and precision; `details` adds
+    `classifier_details`."""
     from mayaku.data.folder import load_folder
 
     data = load_folder(str(images), runner.class_names)
@@ -433,7 +647,11 @@ def evaluate_runner_classifier(runner, images, batch=16, log=None) -> dict[str, 
         if log and i and i % (100 * batch) == 0:
             log("eval %d/%d" % (i, len(data.files)))
         probs += [c.scores for c in runner.batch(data.files[i:i + batch])]
-    return accuracy(torch.stack(probs), torch.from_numpy(data.labels))
+    p, labels = torch.stack(probs), torch.from_numpy(data.labels)
+    out: dict[str, Any] = accuracy(p, labels)
+    if details:
+        out.update(classifier_details(p, labels, list(runner.class_names), data.files))
+    return out
 
 
 def ranked_metric(stats):
