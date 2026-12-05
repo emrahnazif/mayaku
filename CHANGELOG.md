@@ -10,6 +10,13 @@
   Counts and errors are measured at the model's prediction threshold, as it actually predicts. They
   are written to `details.json` beside `metrics.json`. Classifiers get per-class metrics, a
   confusion matrix and their misclassified images.
+- `mayaku.train(..., progress=callback)` reports a run as data: a step event about ten times an
+  epoch (epoch, step, speed, time left, learning rate, loss terms, assigner counters, GPU memory)
+  and an epoch event with that epoch's `log.jsonl` record and the path of the `last.pt` just
+  saved.
+- The training log prints its progress line about ten times an epoch (at most every 100
+  iterations, as before), so runs on small datasets, under 100 iterations an epoch, now show
+  progress inside each epoch too.
 - Each epoch's validation record in `log.jsonl` now includes per-class AP, AP50 and AP75
   (`classes`).
 - Checkpoints (`last.pt`, `best.pt`) are now written atomically, so a program loading `last.pt`

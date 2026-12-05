@@ -167,3 +167,28 @@ def test_multiscale_above_and_below_deploy_canvas(tmp_path) -> None:
     train(Detector(TINY, tr.nc, va.canvas), tr, va, r, out=str(tmp_path / "run"),
           log_every=0, log=logs.append)
     assert any("[(64, 64), (96, 96), (128, 128)]" in line for line in logs), logs
+
+
+def test_progress_reports_steps_and_epochs(tmp_path) -> None:
+    tr = fixture(tmp_path / "train", n=8, canvas=96, seed=1)
+    va = fixture(tmp_path / "val", n=4, canvas=96, seed=2)
+    r = dataclasses.replace(BASE, epochs=2, batch=2, lr_ref_batch=2, warmup_epochs=0,
+                            amp=False, recalibrate_images=0)
+    events: list[dict] = []
+    logs: list[str] = []
+    train(Detector(TINY, tr.nc, va.canvas), tr, va, r, out=str(tmp_path / "run"),
+          log_every=100, log=logs.append, progress=events.append)
+    # an epoch shorter than log_every still logs, at the progress records' iterations
+    assert sum("img/s" in line for line in logs) == 8
+    steps = [e for e in events if e["event"] == "step"]
+    epochs = [e for e in events if e["event"] == "epoch"]
+    # four iterations an epoch: a record every one, ten an epoch at most
+    assert [(e["epoch"], e["step"]) for e in steps] == [(0, 1), (0, 2), (0, 3), (0, 4),
+                                                         (1, 1), (1, 2), (1, 3), (1, 4)]
+    first = steps[0]
+    assert first["steps"] == 4 and first["epochs"] == 2 and first["memory_bytes"] is None
+    assert set(first["loss"]) == {"box", "cls", "dfl"} and "positives" in first["counters"]
+    assert first["eta_seconds"] > steps[-1]["eta_seconds"] == 0
+    assert [e["epoch"] for e in epochs] == [0, 1]
+    assert set(epochs[0]["classes"]) == {"c0", "c1", "c2", "c3"} and "AP" in epochs[0]
+    assert epochs[-1]["weights"] == str(tmp_path / "run" / "last.pt")

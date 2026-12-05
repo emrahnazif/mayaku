@@ -27,7 +27,7 @@ mayaku.train(
     train_annotations=None, train_images=None,
     val_annotations=None, val_images=None,
     output_dir=None, size_budget=None, num_epochs=None, overrides=None,
-    device="auto", num_gpus=1, resume=None, log=print,
+    device="auto", num_gpus=1, resume=None, log=print, progress=None,
 ) -> dict
 ```
 
@@ -48,6 +48,7 @@ Trains a detector (detection, segmentation, keypoints, oriented boxes) from COCO
 | `num_gpus` | `int` | GPUs on this machine. Leave at 1 under `torchrun`. |
 | `resume` | path or `None` | `state.pt` or `train/` directory of a run to continue. |
 | `log` | callable | Receives each log line as a string. |
+| `progress` | callable or `None` | Receives the run as data: a `"step"` dict about ten times an epoch and an `"epoch"` dict at each epoch end. See [Training](/docs/data-and-training/training.md#following-a-run-as-data). |
 
 Returns a dict with `final_weights` (`Path`), `output_dir` (`Path`), `metrics` (dict or `None`), `best` (dict or `None`), `train_seconds`, `eval_seconds` and `metadata`. See [Training](/docs/data-and-training/training.md).
 

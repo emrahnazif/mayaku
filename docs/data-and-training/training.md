@@ -283,7 +283,7 @@ Every process must see the dataset at the same paths. From Python under torchrun
 
 ## Logging from Python
 
-`train` prints its log lines. Pass `log=` to send them somewhere else:
+`train` prints a line about ten times an epoch (at most every 100 iterations) with the running loss, learning rate, speed and time left in the epoch, and one line per epoch with its metrics. Pass `log=` to send them somewhere else:
 
 ```python
 import logging
@@ -295,6 +295,44 @@ train(weights="mayaku-n-det", log=logger.info,
 ```
 
 The per-epoch records, with every loss term and metric, are in `train/log.jsonl`, one JSON object per line. Read it with `pandas.read_json("runs/mayaku-n-det/train/log.jsonl", lines=True)`.
+
+## Following a run as data
+
+To show a run live, in an app, a notebook or a dashboard, pass `progress=`. It receives one dict per call:
+
+```python
+from mayaku import train
+
+def progress(e):
+    if e["event"] == "step":
+        print(f"epoch {e['epoch'] + 1}/{e['epochs']}  step {e['step']}/{e['steps']}  "
+              f"loss {sum(e['loss'].values()):.3f}  {e['eta_seconds'] / 60:.0f} min left")
+    else:
+        print(f"epoch {e['epoch'] + 1} done  AP {e.get('AP', float('nan')):.3f}  -> {e['weights']}")
+
+train(weights="mayaku-n-det", progress=progress,
+      train_annotations="data/train/_annotations.coco.json", train_images="data/train",
+      val_annotations="data/valid/_annotations.coco.json", val_images="data/valid")
+```
+
+A **step** event comes about ten times an epoch (at most every 100 iterations):
+
+| Key | Meaning |
+|---|---|
+| `event` | `"step"` |
+| `epoch`, `epochs` | The current epoch (from 0) and the total. |
+| `step`, `steps` | Iterations done in this epoch and the epoch's total. |
+| `images_per_second` | Training speed in this epoch so far. |
+| `epoch_eta_seconds` | Time left in this epoch. |
+| `eta_seconds` | Time left in the whole run at this epoch's pace. Validation time is not counted. |
+| `lr` | Current learning rate. |
+| `loss` | The epoch's running mean of each loss term (`box`, `cls`, `dfl`, plus `seg` or `kpt` terms for those heads). |
+| `counters` | The epoch's running mean per iteration of the assigner counters: `positives` (anchors assigned to objects) and `starved` (objects that got no anchor). |
+| `memory_bytes` | Memory held by PyTorch on the GPU or Apple GPU. `None` on the CPU. |
+
+An **epoch** event comes when each epoch's files are written. It holds that epoch's `log.jsonl` record (losses, `lr`, `secs` and, with a validation split, the metrics and per-class AP under `classes`), plus `event: "epoch"`, `epochs`, and `weights`: the path of `last.pt`, the EMA model just saved. `last.pt` is written atomically, so you can load it with [`from_pretrained`](/docs/deployment/prediction.md) while training goes on, for example to watch predictions on a few fixed images improve.
+
+The values are the ones the log line reads at the same iterations, so watching them costs nothing more. With `num_gpus` above 1, `progress` runs in the first GPU's process, so it must be a module-level function, not a lambda or a closure.
 
 ## train() arguments
 
@@ -314,3 +352,4 @@ The per-epoch records, with every loss term and metric, are in `train/log.jsonl`
 | `num_gpus` | `--num-gpus` | `1` | GPUs on this machine to train on. |
 | `resume` | `--resume` | `None` | `state.pt` or `train/` directory to continue. |
 | `log` | none | `print` | Function that receives each log line. |
+| `progress` | none | `None` | Function that receives step and epoch events as dicts. See [Following a run as data](#following-a-run-as-data). |

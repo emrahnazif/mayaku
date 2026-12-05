@@ -94,6 +94,7 @@ def train(
     num_gpus: int = 1,
     resume: str | Path | None = None,
     log: Callable[[str], None] = print,
+    progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Train a detector on a COCO split, or a classifier (``model.task``
     "classify") on class folders, ``train_images/<class>/<image>`` with no
@@ -132,6 +133,24 @@ def train(
     run's ``train/`` directory). The config comes from the state, so
     ``config``, ``weights``, ``size_budget``, ``num_epochs`` and
     ``overrides`` must be left unset; pass the same dataset paths.
+
+    ``progress`` receives the run as data, one dict per call, as it happens:
+
+    * ``{"event": "step", epoch, epochs, step, steps, images_per_second,
+      epoch_eta_seconds, eta_seconds, lr, loss, counters, memory_bytes}`` about ten times an
+      epoch (at most every 100 iterations): the epoch's running loss terms
+      and assigner counters, the time left in the run (evaluation not
+      counted), and the device allocator's bytes (None on the CPU). These
+      are the values the log line reads at the same iterations, on its one
+      host wait.
+    * ``{"event": "epoch", epochs, ...}`` at each epoch end: that epoch's
+      ``log.jsonl`` record (with the validation metrics and per-class AP
+      under ``classes`` when there is a val split) and ``weights``, the
+      EMA ``last.pt`` just written, which `mayaku.from_pretrained` loads
+      while training goes on.
+
+    With ``num_gpus`` > 1 it runs in rank 0's process, so it must be
+    picklable (a module-level function, not a lambda or closure).
 
     Result keys: ``final_weights``, ``output_dir``, ``metrics`` (the final
     evaluation, None without a val split), ``best`` (the trainer's best
@@ -217,7 +236,7 @@ def train(
     canvas = cfg.input.canvas
     train_dir = run_dir / "train"
     job = _Job(cfg, coco, train_images, train_annotations, val, pretrained, state,
-               train_dir, dev.kind)
+               train_dir, dev.kind, progress)
     device = local_device(dev.kind)
     if is_main_process():
         train_dir.mkdir(parents=True, exist_ok=True)
@@ -434,6 +453,7 @@ class _Job:
     state: dict[str, Any] | None
     train_dir: Path
     device_kind: DeviceKind
+    progress: Callable[[dict[str, Any]], None] | None = None
 
 
 def _run_job(job: _Job, log: Callable[[str], None] = print) -> None:
@@ -483,7 +503,7 @@ def _run_job(job: _Job, log: Callable[[str], None] = print) -> None:
     run(model, train_ds, val_ds, cfg.train, device=local_device(job.device_kind),
         out=str(job.train_dir), workers=cfg.dataloader.num_workers, log=log,
         sidecar=build_sidecar(cfg, job.coco.class_names, model) if main else None,
-        resume=job.state)
+        resume=job.state, progress=job.progress)
 
 
 def _classifier_config(cfg: MayakuConfig, data: FolderLabels,
