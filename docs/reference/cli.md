@@ -70,7 +70,7 @@ mayaku train --weights mayaku-n-det --set model.task=classify --epochs 30 \
 Score a model on a labeled split and print the metrics as JSON. The command-line form of [`mayaku.evaluate`](/docs/deployment/evaluation.md).
 
 ```bash
-mayaku eval WEIGHTS [--annotations A] --images I [--output DIR] [--device D]
+mayaku eval WEIGHTS [--annotations A] --images I [--output DIR] [--device D] [--details]
 ```
 
 | Argument / option | Meaning |
@@ -78,8 +78,9 @@ mayaku eval WEIGHTS [--annotations A] --images I [--output DIR] [--device D]
 | `WEIGHTS` | Checkpoint, hosted model name or exported file. |
 | `--annotations A` | COCO JSON. Required for detectors. Leave it out for a classifier. |
 | `--images I` | **Required.** Image directory, or the class-folder root for a classifier. |
-| `--output DIR` | Also write `DIR/metrics.json`. |
+| `--output DIR` | Also write `DIR/metrics.json` (and `DIR/details.json` with `--details`). |
 | `--device D` | `auto` (default), `cuda`, `mps` or `cpu`. |
+| `--details` | Add per-class metrics to the output, and write the confusion matrix and the list of mistakes to `details.json`. See [Evaluation](/docs/deployment/evaluation.md#per-class-results-and-mistakes). |
 
 ## mayaku predict
 

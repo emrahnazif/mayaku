@@ -73,6 +73,7 @@ class CocoDetection(Dataset):
     ann_path = property(lambda self: self.coco.ann_path)
     kpt_ann_path = property(lambda self: self.coco.kpt_ann_path)
     cat_ids = property(lambda self: self.coco.cat_ids)
+    class_names = property(lambda self: self.coco.class_names)
     ids = property(lambda self: self.coco.ids)
     shapes = property(lambda self: self.coco.shapes)
     labels = property(lambda self: self.coco.labels)

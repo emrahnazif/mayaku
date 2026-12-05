@@ -107,11 +107,21 @@ def _eval(
     output: Path | None = typer.Option(
         None, "--output", file_okay=False, help="Directory to write metrics.json to."),
     device: str = typer.Option("auto", "--device", help="cuda, mps or cpu; default auto."),
+    details: bool = typer.Option(
+        False, "--details",
+        help="Add per-class metrics, the confusion matrix and the errors (details.json)."),
 ) -> None:
-    """COCO metrics on a split; the command-line form of `mayaku.evaluate`."""
+    """COCO metrics on a split; the command-line form of `mayaku.evaluate`.
+    The error list and the confusion matrix go to details.json under
+    --output, not to the screen."""
     metrics = evaluate(weights, annotations=annotations, images=images,
-                       output_dir=output, device=device)
+                       output_dir=output, device=device, details=details)
+    errors = metrics.pop("errors", None)
+    metrics.pop("confusion", None)
     typer.echo(json.dumps(metrics, indent=2))
+    if errors is not None:
+        where = f"in {output / 'details.json'}" if output else "kept with --output"
+        typer.echo(f"{len(errors)} errors and the confusion matrix, {where}", err=True)
 
 
 @app.command("predict")

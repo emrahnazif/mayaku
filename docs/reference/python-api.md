@@ -55,10 +55,10 @@ Returns a dict with `final_weights` (`Path`), `output_dir` (`Path`), `metrics` (
 
 ```python
 mayaku.evaluate(weights, *, annotations=None, images, output_dir=None,
-                device="auto", log=print, operating=False) -> dict
+                device="auto", log=print, operating=False, details=False) -> dict
 ```
 
-Scores a checkpoint, hosted model or exported file. Returns a flat dict of metrics: COCO metrics for detectors (`AP`, `AP50`, ..., plus `segm_*` / `kpt_*`), or `top1` and `top5` for classifiers, whose `annotations` must be `None`. With `output_dir`, it also writes `metrics.json` there. With `operating=True`, the dict adds `predict_conf`, the best-F1 prediction threshold on this split, with `predict_precision`, `predict_recall` and `predict_f1`. See [Evaluation](/docs/deployment/evaluation.md).
+Scores a checkpoint, hosted model or exported file. Returns a flat dict of metrics: COCO metrics for detectors (`AP`, `AP50`, ..., plus `segm_*` / `kpt_*`), or `top1` and `top5` for classifiers, whose `annotations` must be `None`. With `output_dir`, it also writes `metrics.json` there. With `operating=True`, the dict adds `predict_conf`, the best-F1 prediction threshold on this split, with `predict_precision`, `predict_recall` and `predict_f1`. With `details=True`, it adds `classes` (per-class AP, precision, recall and counts), `confusion` (the confusion matrix), `errors` (every mistake, most confident first) and `details_conf`, and writes them to `details.json`. See [Evaluation](/docs/deployment/evaluation.md) and [Per-class results and mistakes](/docs/deployment/evaluation.md#per-class-results-and-mistakes).
 
 ## mayaku.from_pretrained
 

@@ -15,6 +15,8 @@ from mayaku.inference.decode import (
     Decode,
     Detections,
     decode_sidecar,
+    host_side,
+    predict_boxes,
     predict_decode,
 )
 from mayaku.inference.preprocess import Canvases, ImageInput, letterbox_batch
@@ -65,6 +67,24 @@ class Runner:
         the evaluator's RLE."""
         return self._run(images, conf, encode_mask, decode)
 
+    def _eval_and_predict(self, images: Sequence[ImageInput], conf: float,
+                          encode_mask: Callable[..., list[Any]] | None = None
+                          ) -> list[tuple[Detections, Detections]]:
+        """One forward pass decoded twice, for evaluation: the evaluation
+        decode (COCO AP) and the prediction decode at score threshold `conf`
+        -- what a prediction returns at any threshold from `conf` up, since
+        a lower threshold only adds boxes scoring under it."""
+        preds, metas = self._raw(images)
+        ev = decode_sidecar(preds, metas, self.sidecar, None, encode_mask, "eval")
+        return list(zip(ev, predict_boxes(preds, metas, self.sidecar, conf), strict=True))  # type: ignore[arg-type]
+
+    def _raw(self, images: Sequence[ImageInput]) -> tuple[list[torch.Tensor], list[dict[str, Any]]]:
+        """A batch's head outputs, where the decode runs (`host_side`), and
+        its letterbox metas."""
+        x, metas = letterbox_batch(images, self.canvas, self._canvases(len(images)))
+        with torch.no_grad():
+            return host_side(self._forward(x)), metas
+
     def _predict_one(self, image: ImageInput, d: Decode | None,
                      decode_mode: str) -> Detections | Classification | None:
         """Optional single-image fast path bypassing full raw-map decode."""
@@ -98,6 +118,5 @@ class Runner:
                 return [fast]
             if fast is not None:
                 return [fast]
-        x, metas = letterbox_batch(images, self.canvas, self._canvases(len(images)))
-        with torch.no_grad():
-            return decode_sidecar(self._forward(x), metas, self.sidecar, conf, encode_mask, decode)
+        preds, metas = self._raw(images)
+        return decode_sidecar(preds, metas, self.sidecar, conf, encode_mask, decode)
