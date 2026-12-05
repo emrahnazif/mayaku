@@ -46,6 +46,10 @@ from mayaku.model.detector import split_outputs
 # `mayaku.data.batch.split_extras` owns its column order.
 
 
+# the `parts` a step returns that count assignments rather than measure a loss
+COUNTERS = ("positives", "starved", "mask_pos", "kpt_pos")
+
+
 def pad_targets(targets, batch):
     """(n, 6 + E) rows of [image, class, x1, y1, x2, y2, extras...] -> padded
     per image: labels (B, M, 1), boxes (B, M, 4), mask (B, M, 1), extras

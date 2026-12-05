@@ -43,7 +43,7 @@ from mayaku.data.batch import (
 from mayaku.data.canvas import multi_scale_canvases, render_canvas
 from mayaku.engine.distributed import all_reduce_dict, get_rank, get_world_size, synchronize
 from mayaku.engine.evaluation import CLS_STATS, STATS, evaluate, ranked_metric, summary
-from mayaku.engine.loss import ClassifyLoss, DetectionLoss
+from mayaku.engine.loss import COUNTERS, ClassifyLoss, DetectionLoss
 from mayaku.inference.decode import DEPLOY, PREDICT, Decode, PredictDecode
 from mayaku.model.quant import fake_quant_disabled, is_qat, observers, ranges_frozen
 from mayaku.utils.checkpoint import SIDECAR_KEY, atomic_save, check_sidecar, save_checkpoint
@@ -317,6 +317,28 @@ def loss_text(totals, n):
                      for k in ("box", "cls", "dfl") if k in totals)
 
 
+def step_event(totals, done, steps, epoch, r, spent, lr, device):
+    """The `progress` record at a log line: the epoch's running loss terms
+    and assigner counters (per iteration, read after the log line already
+    waited on the device), the rate, the time left in the whole run (the
+    epochs ahead estimated at this epoch's pace, evaluation not counted)
+    and the memory the device's allocator holds (None on the CPU), a
+    host-side counter."""
+    mean = {k: float(v) / done for k, v in totals.items()}
+    left = spent / done * (steps - done)              # in this epoch
+    dev = str(device)
+    memory = (torch.cuda.memory_allocated(dev) if dev.startswith("cuda") else
+              torch.mps.current_allocated_memory() if dev.startswith("mps") else None)
+    return {"event": "step", "epoch": epoch, "epochs": r.epochs, "step": done, "steps": steps,
+            "images_per_second": done * r.batch / spent,
+            "epoch_eta_seconds": left,
+            "eta_seconds": left + spent / done * steps * (r.epochs - epoch - 1),
+            "lr": lr,
+            "loss": {k: v for k, v in mean.items() if k not in COUNTERS},
+            "counters": {k: v for k, v in mean.items() if k in COUNTERS},
+            "memory_bytes": memory}
+
+
 def rank_score(rec, key):
     """What `best.pt` is chosen on: the lower of a record's fp32 and int8
     `key`; a record without `key` (none yet, or an older state.pt's `best`
@@ -364,7 +386,8 @@ def recalibrate(model, train_ds, n, batch=16, device="cpu", workers=4):
 
 
 def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
-          workers=0, eval_every=1, log_every=100, log=print, sidecar=None, resume=None):
+          workers=0, eval_every=1, log_every=100, log=print, sidecar=None, resume=None,
+          progress=None):
     """Run the recipe. Returns the best metrics, the EMA model, and the
     per-epoch records (this call's epochs only, when resuming).
 
@@ -377,9 +400,13 @@ def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
     (`<key>_int8`). `best.pt` is the epoch with the highest `rank_score` of
     the model's `ranked_metric`.
 
-    Every `log_every` iterations the running loss is printed with a rate and
-    an estimate; that line is the only place the host waits on the device
-    inside an epoch.
+    About ten times an epoch, and at most every `log_every` iterations (0:
+    no line), the running loss is printed with a rate and an estimate; that
+    line is the only place the host waits on the device inside an epoch.
+    `progress`, a callable, receives the same numbers as a dict at the same
+    iterations (`step_event`), and each epoch's record once the
+    epoch's files are written (`"event": "epoch"`, with `"weights"`, the
+    `last.pt` just saved); only rank 0 calls it.
 
     A record per epoch carries the loss parts, the assigner counters and the
     full COCO metrics. They are returned, and appended to `out/log.jsonl` when
@@ -499,6 +526,10 @@ def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
     final_start = r.epochs - r.final_epochs
     pending = 0     # micro-batches in the step being accumulated, across epochs
 
+    # the log line and the progress record, about ten times an epoch and at
+    # most every `log_every` iterations, read the same values on one host wait
+    every = max(1, min(log_every or len(loader), math.ceil(len(loader) / 10)))
+    report = main and (bool(log_every) or progress is not None)
     for epoch in range(start, r.epochs):
         # `>=`, not `==`: a run resumed inside the final stage enters it at once
         if epoch >= final_start and train_ds.aug not in (None, r.final_aug):
@@ -553,12 +584,16 @@ def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
             # every iteration would sync the host against the GPU
             for k, v in parts.items():
                 totals[k] = totals.get(k, 0) + v
-            if main and log_every and (i + 1) % log_every == 0:
-                done, spent = i + 1, time.perf_counter() - t0
-                log("  %5d/%-5d  %s  lr %.5f  %.0f img/s  epoch eta %s"
-                    % (done, len(loader), loss_text(totals, done),
-                       opt.param_groups[0]["lr"], done * r.batch / spent,
-                       hms(spent / done * (len(loader) - done))))
+            done = i + 1
+            if report and done % every == 0:
+                ev = step_event(totals, done, len(loader), epoch, r,
+                                time.perf_counter() - t0, opt.param_groups[0]["lr"], device)
+                if log_every:
+                    log("  %5d/%-5d  %s  lr %.5f  %.0f img/s  epoch eta %s"
+                        % (done, len(loader), loss_text(ev["loss"], 1), ev["lr"],
+                           ev["images_per_second"], hms(ev["epoch_eta_seconds"])))
+                if progress is not None:
+                    progress(ev)
 
         if world > 1:
             totals = all_reduce_dict(totals)     # the mean over ranks
@@ -604,6 +639,9 @@ def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
                      "ema_updates": ema.updates, "optimizer": opt.state_dict(),
                      "scaler": scaler.state_dict(), "best": best, SIDECAR_KEY: sidecar}
             atomic_save(state, os.path.join(out, STATE))
+        if progress is not None:
+            progress({"event": "epoch", "epochs": r.epochs, **rec,
+                      "weights": os.path.join(out, "last.pt") if out else None})
         synchronize()
     if not main:
         return None, None, []

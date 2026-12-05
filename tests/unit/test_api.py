@@ -32,9 +32,10 @@ def data(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def run(data, tmp_path_factory):
-    out = tmp_path_factory.mktemp("run")
-    return mayaku.train(**data, output_dir=out, size_budget=96, num_epochs=2,
-                        overrides=FAST, device="cpu", log=lambda *_: None)
+    out, events = tmp_path_factory.mktemp("run"), []
+    res = mayaku.train(**data, output_dir=out, size_budget=96, num_epochs=2,
+                       overrides=FAST, device="cpu", log=lambda *_: None, progress=events.append)
+    return {**res, "events": events}
 
 
 def test_parse_assignments() -> None:
@@ -59,6 +60,17 @@ def test_train_writes_a_complete_run(run) -> None:
     assert sidecar["class_names"] == ["c0", "c1", "c2", "c3"] and not cfg.model.qat
     # user values survive auto-config
     assert cfg.input.size_budget == 96 and cfg.train.epochs == 2 and cfg.train.batch == 4
+
+
+@pytest.mark.slow
+def test_train_reports_progress(run) -> None:
+    kinds = [e["event"] for e in run["events"]]
+    assert kinds.count("epoch") == 2 and kinds.count("step") >= 2
+    last = run["events"][-1]
+    assert last["event"] == "epoch" and last["epoch"] == 1
+    # the snapshot an epoch event names loads while training goes on
+    assert mayaku.from_pretrained(last["weights"], device="cpu").class_names == ["c0", "c1",
+                                                                                "c2", "c3"]
 
 
 @pytest.mark.slow
