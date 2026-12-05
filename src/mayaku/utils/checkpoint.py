@@ -121,9 +121,11 @@ def check_sidecar(sidecar: Mapping[str, Any] | None, source: str) -> Mapping[str
 def save_checkpoint(model: torch.nn.Module, path: str | Path,
                     sidecar: Mapping[str, Any] | None = None) -> None:
     """The weights, with the sidecar next to them when there is one
-    (``{"model": state, SIDECAR_KEY: sidecar}``), else the bare state dict."""
+    (``{"model": state, SIDECAR_KEY: sidecar}``), else the bare state dict.
+    Written atomically (`atomic_save`), so a reader loading ``last.pt``
+    while training goes on never sees half a file."""
     state = model.state_dict()
-    torch.save({"model": state, SIDECAR_KEY: dict(sidecar)} if sidecar else state, path)
+    atomic_save({"model": state, SIDECAR_KEY: dict(sidecar)} if sidecar else state, path)
 
 
 def load_checkpoint(checkpoint_path: Path) -> tuple[dict[str, Any] | None, dict[str, Any]]:

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Checkpoints (`last.pt`, `best.pt`) are now written atomically, so a program loading `last.pt`
+  while training runs never reads a half-written file.
+
 - `mayaku.health_check` now passes `cfg.model.align` (`64` on `v4` detectors) when deriving the
   default canvas from dataset aspect ratios.
 
