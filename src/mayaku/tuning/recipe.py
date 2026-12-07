@@ -5,8 +5,11 @@ Two kinds of override, both skipped for any field the user set explicitly:
 * **Structural facts**, at any dataset size: the class count, the canvas (the
   data's aspect under the size budget, `mayaku.data.canvas.canvas_for_data`),
   for a keypoint model, the keypoint names and left/right flip pairs the
-  annotations define, and the mask branch turned off when the annotations
-  carry no masks (a segmentation checkpoint fine-tuned on box-only data).
+  annotations define, the mask branch turned off when the annotations
+  carry no masks (a segmentation checkpoint fine-tuned on box-only data), and
+  the horizontal flip turned off when classes encode the side of the image
+  (`_mirror_pairs`: left / right teeth, organs), where a flip that keeps the
+  class would teach the wrong label.
 * **The fine-tune recipe**, applied only when training starts from pretrained
   weights and the dataset has at least `MIN_IMAGES_FOR_AUTO_CONFIG` images:
   run length, the clean final stage, the assigner, the optimizer and its
@@ -35,7 +38,10 @@ import statistics
 from collections.abc import Collection, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
+import numpy as np
+
 from mayaku.config import MayakuConfig, merge_overrides
+from mayaku.config.io import _deep_merge
 from mayaku.data.canvas import canvas_for_data, snap_max_content
 
 if TYPE_CHECKING:
@@ -60,6 +66,8 @@ AUTO_PATHS: Final = OPTIMIZER_PATHS | frozenset({
     "train.final_frac",
     "train.assigner_warmup",
     "train.aug.mosaic",
+    "train.aug.hflip",
+    "train.final_aug.hflip",
 })
 
 #: Below this image count there is too little signal to pick a fine-tune
@@ -72,6 +80,20 @@ MIN_IMAGES_FOR_AUTO_CONFIG: Final = 10
 MIN_AUTO_SIZE_BUDGET: Final = 512
 MAX_NATIVE_UPSCALE: Final = 2.0
 _SMALL_CHIP_TIERS: Final = frozenset({"pico", "tiny", "micro"})
+
+# A class is side-pinned when at least SIDE_PIN of its boxes (and at least
+# SIDE_MIN_BOXES) have their centre in one horizontal half of the image. Two
+# pinned classes on opposite sides at mirrored positions (mean centre x within
+# MIRROR_TOL of 1 minus the other's, mean centre y within MIRROR_TOL) form a
+# mirror pair: the class encodes the side. With MIN_MIRROR_PAIRS pairs the
+# horizontal flip is turned off. A class that merely sits on one side (a fixed
+# camera) has no mirrored partner and keeps the flip. Mosaic and translation
+# also move objects, but only the flip moves them to the other side. Measured on RF100-VL:
+# fires on ufba-425 only (14 pairs of teeth), +11.9 val / +7.2 test AP for l.
+SIDE_PIN: Final = 0.95
+SIDE_MIN_BOXES: Final = 10
+MIRROR_TOL: Final = 0.05
+MIN_MIRROR_PAIRS: Final = 2
 
 # Fine-tune run length, at any dataset size (babasu, YOLO and RF-DETR all
 # fine-tune for 100 epochs).
@@ -103,6 +125,41 @@ _MOSAIC_BY_SIZE: Final = (
 )
 
 
+def _mirror_pairs(coco: CocoLabels) -> list[tuple[int, int]]:
+    """(left class, right class) mirror pairs, as dense class indices.
+
+    Enough to tell that classes encode the side; not exact enough to swap
+    classes on a flip: neighbouring classes near the midline (front teeth in
+    off-centre radiographs) can pair one place off."""
+    labels = list(coco.labels)
+    if not labels or not sum(len(x) for x in labels):
+        return []
+    counts = [len(x) for x in labels]
+    boxes = np.concatenate(labels)
+    hw = np.repeat(coco.shapes.astype(np.float64), counts, 0)
+    cls = boxes[:, 0].astype(np.int64)
+    cx = (boxes[:, 1] + boxes[:, 3]) / (2 * hw[:, 1])
+    cy = (boxes[:, 2] + boxes[:, 4]) / (2 * hw[:, 0])
+    nc = len(coco.cat_ids)
+    n = np.bincount(cls, minlength=nc)
+    seen = np.maximum(n, 1)
+    frac_left = np.bincount(cls, cx < 0.5, nc) / seen
+    mx, my = np.bincount(cls, cx, nc) / seen, np.bincount(cls, cy, nc) / seen
+    big = n >= SIDE_MIN_BOXES
+    lefts = np.flatnonzero(big & (frac_left >= SIDE_PIN))
+    rights = np.flatnonzero(big & (frac_left <= 1 - SIDE_PIN))
+    # closest candidates first, so the pairing does not depend on class order
+    d = np.maximum(abs(mx[lefts, None] - (1 - mx[rights])), abs(my[lefts, None] - my[rights]))
+    pairs: list[tuple[int, int]] = []
+    for i, j in zip(*np.unravel_index(np.argsort(d, axis=None, kind="stable"), d.shape), strict=True):
+        if d[i, j] > MIRROR_TOL:
+            break
+        a, b = int(lefts[i]), int(rights[j])
+        if all(a != p and b != q for p, q in pairs):
+            pairs.append((a, b))
+    return pairs
+
+
 def _auto_size_budget(coco: CocoLabels, cfg: MayakuConfig) -> int:
     """Cap `cfg.input.size_budget` at `MAX_NATIVE_UPSCALE` times the dataset's
     median native `sqrt(H * W)` (snapped down to `cfg.model.align`, floored at
@@ -117,7 +174,8 @@ def _auto_size_budget(coco: CocoLabels, cfg: MayakuConfig) -> int:
     return min(budget, cap)
 
 
-def _structural(coco: CocoLabels, cfg: MayakuConfig, budget_pinned: bool = False) -> dict[str, Any]:
+def _structural(coco: CocoLabels, cfg: MayakuConfig, budget_pinned: bool = False,
+                flip_pinned: bool = False) -> dict[str, Any]:
     """The dataset's structural facts as config overrides."""
     budget = cfg.input.size_budget if budget_pinned else _auto_size_budget(coco, cfg)
     inp: dict[str, Any] = {
@@ -132,6 +190,8 @@ def _structural(coco: CocoLabels, cfg: MayakuConfig, budget_pinned: bool = False
     if cfg.model.seg and not coco.has_masks:
         # a segmentation checkpoint fine-tuned on box-only data: no mask to learn
         out["model"]["seg"] = False
+    if not flip_pinned and len(_mirror_pairs(coco)) >= MIN_MIRROR_PAIRS:
+        out["train"] = {"aug": {"hflip": 0.0}, "final_aug": {"hflip": 0.0}}
     if cfg.model.keypoints is not None and coco.kpt_names:
         out["model"]["keypoints"] = {"names": tuple(coco.kpt_names),
                                      "flip_pairs": coco.kpt_flip_pairs}
@@ -187,7 +247,9 @@ def apply_auto_config(cfg: MayakuConfig, coco: CocoLabels, user_set_paths: Colle
                            optimizer=not OPTIMIZER_PATHS & pinned)
                  if finetune else {})
         budget_pinned = bool({"input.size_budget", "input.canvas_hw"} & pinned)
-        overrides = _structural(coco, cfg, budget_pinned=budget_pinned) | tuned
+        flip_pinned = {"train.aug.hflip", "train.final_aug.hflip"} <= pinned
+        overrides = _deep_merge(_structural(coco, cfg, budget_pinned=budget_pinned,
+                                            flip_pinned=flip_pinned), tuned)
         overrides = _filter_unset(overrides, user_set_paths)
     new = merge_overrides(cfg, overrides)
     required = _required(coco, new)

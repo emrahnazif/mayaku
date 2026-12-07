@@ -165,3 +165,47 @@ def test_a_mask_branch_without_masks_in_the_data_is_dropped(tmp_path) -> None:
     with_masks = load_coco(str(tmp_path / "m"), synthetic_coco(str(tmp_path / "m"), n=12))
     assert apply_auto_config(seg, with_masks)[0].model.seg
     assert apply_auto_config(seg, box_only, {"model.seg"})[0].model.seg
+
+
+# upper-left / upper-right and lower-left / lower-right at mirrored spots, as
+# numbered teeth are
+TEETH = [(1, 40, 60), (2, 320, 60), (3, 40, 300), (4, 320, 300)]
+
+
+def _sided_coco(tmp_path, boxes_per_image):
+    """A 20-image box-only COCO file of 400x400 images, each holding the same
+    (category_id, x, y) 40x40 boxes; no pixels are needed."""
+    import json
+    images = [{"id": i, "file_name": f"{i}.jpg", "height": 400, "width": 400} for i in range(20)]
+    anns = [{"id": len(images) * k + i + 1, "image_id": i, "category_id": c,
+             "bbox": [x + (i % 3), y, 40, 40], "area": 1600, "iscrowd": 0, "segmentation": []}
+            for i in range(20) for k, (c, x, y) in enumerate(boxes_per_image)]
+    cats = sorted({c for c, _, _ in boxes_per_image})
+    path = tmp_path / "instances.json"
+    path.write_text(json.dumps({"images": images, "annotations": anns,
+                                "categories": [{"id": c, "name": f"c{c}"} for c in cats]}))
+    return load_coco(str(tmp_path), str(path))
+
+
+def test_side_encoding_classes_turn_the_flip_off(tmp_path) -> None:
+    # a flip would teach the wrong side on every image
+    coco = _sided_coco(tmp_path, TEETH)
+    cfg, changes = apply_auto_config(MayakuConfig(), coco)
+    assert cfg.train.aug.hflip == 0.0 and cfg.train.final_aug.hflip == 0.0
+    # merged with the small-dataset mosaic, not replacing it
+    assert cfg.train.aug.mosaic != MayakuConfig().train.aug.mosaic
+    assert {"train.aug.hflip", "train.final_aug.hflip"} <= {p for p, _, _ in changes}
+
+
+def test_classes_on_one_side_without_a_mirror_keep_the_flip(tmp_path) -> None:
+    # a fixed camera: each class always on its side, but not at mirrored spots
+    coco = _sided_coco(tmp_path, [(1, 40, 60), (2, 320, 300), (3, 40, 200), (4, 320, 30)])
+    cfg, _ = apply_auto_config(MayakuConfig(), coco)
+    assert cfg.train.aug.hflip == MayakuConfig().train.aug.hflip
+
+
+def test_a_pinned_flip_survives_mirror_pairs(tmp_path) -> None:
+    coco = _sided_coco(tmp_path, TEETH)
+    raw = {"train": {"aug": {"hflip": 0.5}}}
+    cfg, _ = apply_auto_config(MayakuConfig.model_validate(raw), coco, collect_set_paths(raw))
+    assert cfg.train.aug.hflip == 0.5 and cfg.train.final_aug.hflip == 0.0

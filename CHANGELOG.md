@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Auto-config turns the horizontal flip off when classes encode the side of the image, such as
+  numbered left and right teeth. A flip that keeps the class would teach the wrong label on every
+  flipped image. It fires when the training labels have at least two mirror pairs of classes:
+  each pair is one class pinned to the left half and one to the right, at mirrored positions. A
+  class that merely sits on one side, as with a fixed camera, keeps the flip, and a user-set
+  `train.aug.hflip` always wins. On RF100-VL it fires only on `ufba-425`, which has 14 pairs of
+  teeth. There, `l` gained +11.9 val / +7.2 test AP (a test-server run that also used a smaller
+  gradient batch; that change alone averaged +0.1 val / −0.3 test over 13 datasets).
 - Default `input.size_budget` raised from `768` to `896` (`14×64`), with auto-config capping
   upscaling at `2×` the dataset's median native resolution (floor `512`) for standard tiers,
   an automatic `< 16 GB` GPU micro-batch guardrail (`8 → 4` for `m`/`l` at `>= 832`, keeping
