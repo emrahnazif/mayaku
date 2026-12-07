@@ -57,8 +57,10 @@ def blur_private(frame: np.ndarray, detections) -> np.ndarray:
 
 @cache
 def load(name: str):
-    folder = snapshot_download(f"{OWNER}/{name}")
-    return from_pretrained(f"{folder}/{name}.pth", device="cpu")
+    folder = Path(snapshot_download(f"{OWNER}/{name}"))
+    ov_int8 = folder / "openvino" / f"{name}-int8.xml"
+    source = ov_int8 if ov_int8.is_file() else folder / f"{name}.pth"
+    return from_pretrained(source, device="cpu")
 
 
 def subset(result, keep):
@@ -101,7 +103,7 @@ def draw(state: dict | None, image, model: str, conf: float, blur: bool):
     # pixelflow 0.11's filter_by_class_id matches ids only, not class names
     is_private = torch.isin(result.labels, torch.tensor([names.index(n) for n in PRIVATE]))
     shown = pf.from_mayaku(subset(result, result.scores >= conf), labels=names)
-    note = f"{len(shown)} objects in {state['ms']:.0f} ms on CPU"
+    note = f"{len(shown)} objects in {state['ms']:.0f} ms on CPU (OpenVINO int8)"
 
     if blur:
         hidden = pf.from_mayaku(subset(result, is_private), labels=names)
