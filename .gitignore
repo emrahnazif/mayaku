@@ -74,3 +74,6 @@ images/
 /benchmarks
 /tools
 /mayaku-bench-run
+
+# browser Spaces: ONNX models and their decode settings, made by tools/hf_upload.py
+hf/spaces/*/models/
