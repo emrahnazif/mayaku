@@ -22,6 +22,15 @@
   SIMD alignment (`stem_mid=16`, `s4_depth=0`, `paths=2`) under the same five-operation deploy
   contract, enabled AdamW auto-config for them, and documented their canvas ranges and measured
   ESP32-S3 / COCO `person` results.
+- Multi-student knowledge distillation (`mayaku.engine.distill` and `tools/o365_distill.py`):
+  distills a frozen teacher (e.g. `l` to `m`, `s`, `n` in one data pass) using top-anchor soft
+  classification and DFL KL logits, per-level 1×1-projected channel-wise spatial neck KD (CWD),
+  cosine alignment on the mask trunk when segmentation is enabled, instance mask-logit KD
+  through each student's own dynamic mask kernels, cosine KD annealing, and per-student
+  deploy/resume checkpoints. KD weights are relative to a supervised loss term at any batch size
+  or GPU count; the teacher's targets are computed once per batch and shared by every student;
+  all students pick the same multi-scale size each step, so no GPU waits on another; and every
+  student is checkpointed before any is evaluated, so an evaluation crash never breaks resume.
 - Int8 fusion and host-decode fixes for segmentation and keypoint models across all runtimes:
   - `AuxBranch` now sums `P5` into `P4` at stride 16 before upsampling into `P3` (`up2x` distributes
     exactly over addition), removing one `Resize` node, computing the `P4 + P5` add on a quarter of
