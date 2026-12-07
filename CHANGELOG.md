@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Trainer now saves `last.pt` and resumable `state.pt` immediately after BN recalibration and
+  before end-of-epoch evaluation so an evaluation crash or OOM never loses a completed epoch.
 - Int8 fusion and host-decode fixes for segmentation and keypoint models across all runtimes:
   - `AuxBranch` now sums `P5` into `P4` at stride 16 before upsampling into `P3` (`up2x` distributes
     exactly over addition), removing one `Resize` node, computing the `P4 + P5` add on a quarter of

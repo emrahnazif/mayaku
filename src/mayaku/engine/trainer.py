@@ -572,6 +572,16 @@ def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
         # honest statistics for everything scored or saved below
         recalibrate(ema.model, train_ds, r.recalibrate_images,
                     device=device, workers=min(workers, 4))
+        # Persist weights and resumable state *before* evaluation so an eval OOM
+        # or crash never throws away a completed epoch.
+        if out:
+            save_checkpoint(ema.model, os.path.join(out, "last.pt"), sidecar)
+            state = {"epoch": epoch, "model": model.state_dict(), "ema": ema.model.state_dict(),
+                     "ema_updates": ema.updates, "optimizer": opt.state_dict(),
+                     "scaler": scaler.state_dict(), "best": best, SIDECAR_KEY: sidecar}
+            atomic_save(state, os.path.join(out, STATE))
+        if device.startswith("cuda"):
+            torch.cuda.empty_cache()
         if val_ds is not None and ((epoch + 1) % eval_every == 0 or epoch == r.epochs - 1):
             # the logged metrics are the fp32 graph's; a QAT model is also
             # scored through the int8 simulation (ranges frozen in eval)
@@ -588,6 +598,8 @@ def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
                     save_checkpoint(ema.model, os.path.join(out, "best.pt"), sidecar)
                     with open(os.path.join(out, "best.json"), "w") as f:
                         json.dump(best, f, indent=2)
+                    state["best"] = best
+                    atomic_save(state, os.path.join(out, STATE))
             gap = rec[key] - rec[key + "_int8"] if qat else None
             log("epoch %3d  %s  %s" % (epoch, loss_text(rec, 1), summary(rec))
                 + ("" if gap is None else "  int8 vs float %+.1f %s%s"
@@ -599,11 +611,6 @@ def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
         if out:
             with open(log_path, "a") as f:
                 f.write(json.dumps(rec) + "\n")
-            save_checkpoint(ema.model, os.path.join(out, "last.pt"), sidecar)
-            state = {"epoch": epoch, "model": model.state_dict(), "ema": ema.model.state_dict(),
-                     "ema_updates": ema.updates, "optimizer": opt.state_dict(),
-                     "scaler": scaler.state_dict(), "best": best, SIDECAR_KEY: sidecar}
-            atomic_save(state, os.path.join(out, STATE))
         synchronize()
     if not main:
         return None, None, []
