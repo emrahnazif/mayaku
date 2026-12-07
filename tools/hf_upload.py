@@ -25,10 +25,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 from pathlib import Path
 
 from mayaku import from_pretrained
 from mayaku.inference.decode import predict_decode
+from mayaku.inference.export.metadata import write_sidecar_file
 from mayaku.utils.checkpoint import load_checkpoint
 from mayaku.utils.download import download_model
 
@@ -37,6 +39,12 @@ HF_DIR = Path(__file__).resolve().parent.parent / "hf"
 CARD = HF_DIR / "models" / "street" / "card.md"
 # Each folder here is one Space, uploaded to <OWNER>/<folder name>.
 SPACES = HF_DIR / "spaces"
+TS_DECODER = HF_DIR.parent / "deploy" / "web" / "mayaku_decode.ts"
+_STRIP_TYPES = """
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+process.stdout.write(stripTypeScriptTypes(readFileSync(process.argv[1], "utf8")));
+"""
 
 # name -> (params, box AP, mask AP, RTX 3060 fp16 ms, int8 ms). These numbers, and
 # the tables and prose in hf/models/street/card.md, come from docs/ready-to-use/street.md:
@@ -192,6 +200,26 @@ def collect(repos: list[str]) -> None:
     print(f"collection https://huggingface.co/collections/{collection.slug}")
 
 
+def build_browser_space(space_dir: Path) -> None:
+    """Export INT8 ONNX + sidecar JSON into `<space_dir>/models/` for the browser
+    Space, and its `mayaku_decode.js` from the TypeScript decoder (needs Node 22.13+)."""
+    js = subprocess.run(
+        ["node", "--input-type=module", "-e", _STRIP_TYPES, str(TS_DECODER)],
+        check=True, capture_output=True, encoding="utf-8",
+    ).stdout
+    (space_dir / "mayaku_decode.js").write_text(
+        "// Auto-generated from deploy/web/mayaku_decode.ts\n" + js, encoding="utf-8",
+    )
+    out = space_dir / "models"
+    out.mkdir(parents=True, exist_ok=True)
+    for name in MODELS:
+        ckpt = download_model(name)
+        predictor = from_pretrained(ckpt, device="cpu")
+        onnx_path = predictor.export("onnx", out / f"{name}.onnx", precision="int8")
+        write_sidecar_file(onnx_path, predictor.sidecar)
+        print(f"built browser int8 {out / name}.onnx")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -199,13 +227,25 @@ def main() -> None:
         choices=sorted(p.name for p in SPACES.iterdir() if p.is_dir()),
         help="upload this Space from hf/spaces/ instead of the models",
     )
+    parser.add_argument(
+        "--build-browser", action="store_true",
+        help="export INT8 ONNX + JSON sidecars into hf/spaces/mayaku-street-browser/models/",
+    )
     parser.add_argument("--out", type=Path, help="where to build the repo folders")
     parser.add_argument(
         "--upload", action="store_true", help="upload to Hugging Face after building"
     )
     args = parser.parse_args()
+    if args.build_browser:
+        build_browser_space(SPACES / "mayaku-street-browser")
+        if not args.space:
+            return
     if args.space:
-        push(f"{OWNER}/{args.space}", SPACES / args.space, repo_type="space", space_sdk="gradio")
+        folder = SPACES / args.space
+        from huggingface_hub import metadata_load
+
+        sdk = metadata_load(folder / "README.md")["sdk"]
+        push(f"{OWNER}/{args.space}", folder, repo_type="space", space_sdk=sdk)
         return
     if args.out is None:
         parser.error("--out is required unless --space is given")

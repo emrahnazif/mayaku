@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mayaku Street — In-Browser INT8 CV</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #171a21;
+      --border: #282d39;
+      --text: #eef1f7;
+      --muted: #9aa3b5;
+      --accent: #3b82f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap { max-width: 1200px; margin: 0 auto; }
+    header { margin-bottom: 20px; }
+    h1 { margin: 0 0 6px; font-size: 1.55rem; font-weight: 700; }
+    p.sub { margin: 0; color: var(--muted); font-size: 0.95rem; line-height: 1.45; }
+    p.sub a { color: #60a5fa; text-decoration: none; }
+    .grid {
+      display: grid;
+      grid-template-columns: 330px 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    label.block {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+      font-weight: 500;
+    }
+    select, input[type="file"], button {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #101319;
+      color: var(--text);
+      font-size: 0.9rem;
+    }
+    button {
+      cursor: pointer;
+      background: var(--accent);
+      border-color: var(--accent);
+      font-weight: 600;
+      margin-top: 8px;
+    }
+    button.secondary {
+      background: #202531;
+      border-color: var(--border);
+    }
+    .field { margin-bottom: 14px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.9rem;
+      cursor: pointer;
+      user-select: none;
+    }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+    .stage {
+      position: relative;
+      min-height: 360px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0b0d11;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    canvas {
+      max-width: 100%;
+      max-height: 74vh;
+      display: block;
+    }
+    .status {
+      margin-top: 12px;
+      font-size: 0.88rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #1e293b;
+      color: #93c5fd;
+      font-size: 0.78rem;
+      margin-left: 6px;
+    }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/ort.min.js"></script>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Mayaku Street <span class="badge">In-Browser INT8</span></h1>
+      <p class="sub">
+        22 road, aerial, face and license-plate classes running 100% locally in your browser with
+        <code>onnxruntime-web</code> and <a href="https://github.com/emrahnazif/mayaku">Mayaku</a>'s
+        zero-dependency decoder (<code>mayaku_decode.ts</code>). Zero images leave your machine.
+      </p>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <div class="field">
+          <label class="block" for="modelSelect">INT8 ONNX Model</label>
+          <select id="modelSelect">
+            <option value="mayaku-n-det-street">mayaku-n-det-street (INT8 boxes, ~5.8 MB)</option>
+            <option value="mayaku-n-seg-street">mayaku-n-seg-street (INT8 boxes + masks)</option>
+            <option value="mayaku-m-det-street">mayaku-m-det-street (INT8 boxes, ~34 MB)</option>
+            <option value="mayaku-m-seg-street">mayaku-m-seg-street (INT8 boxes + masks)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label class="block" for="fileInput">Photo</label>
+          <input id="fileInput" type="file" accept="image/*" />
+          <button id="camBtn" class="secondary" type="button">Start Live Webcam</button>
+        </div>
+
+        <div class="field">
+          <div class="row">
+            <label class="block" for="confSlider" style="margin:0">Score threshold</label>
+            <span id="confVal">0.40</span>
+          </div>
+          <input id="confSlider" type="range" min="0.05" max="0.90" step="0.05" value="0.40" />
+        </div>
+
+        <div class="field">
+          <label class="check">
+            <input id="blurCheck" type="checkbox" checked />
+            Blur faces and license plates
+          </label>
+        </div>
+
+        <div id="statusBox" class="status">Select or drop a photo, or start your webcam.</div>
+      </div>
+
+      <div class="card">
+        <div id="dropStage" class="stage">
+          <canvas id="viewCanvas" width="960" height="540"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
