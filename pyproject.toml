@@ -74,10 +74,10 @@ Homepage = "https://github.com/datamarkin/mayaku"
 path = "src/mayaku/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-# docs/ stays at the repository root (the website copies it from there) and
-# ships as mayaku/docs/, pages only, so coding agents read the docs of the
-# installed version offline.
-only-include = ["src/mayaku", "docs"]
+# docs/ and deploy/ stay at the repository root and ship inside the wheel as
+# mayaku/docs/ and mayaku/deploy/, so coding agents and developers have offline
+# docs and zero-dependency C++/Swift/TypeScript decoders matching the installed version.
+only-include = ["src/mayaku", "docs", "deploy"]
 exclude = ["docs/assets"]
 
 [tool.hatch.build.targets.sdist]
@@ -88,6 +88,7 @@ exclude = ["docs/assets", "hf"]
 [tool.hatch.build.targets.wheel.sources]
 "src" = ""
 "docs" = "mayaku/docs"
+"deploy" = "mayaku/deploy"
 
 [tool.ruff]
 line-length = 100

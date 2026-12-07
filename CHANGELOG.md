@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Standalone zero-dependency post-processing decoders for detection and instance segmentation in
+  C++17 (`deploy/cpp/mayaku_decode.h`), Swift (`deploy/swift/MayakuDecode.swift`) and TypeScript
+  (`deploy/web/mayaku_decode.ts`), bundled inside the wheel under `mayaku/deploy/` and
+  parity-tested against `mayaku.inference.decode`.
 - `mayaku export tensorrt --raw-engine` (`predictor.export("tensorrt", ..., raw_engine=True)`)
   writes an unprefixed TensorRT `.engine` binary for `trtexec`, DeepStream and Triton alongside a
   `<stem>.json` sidecar; `from_pretrained` and `mayaku eval` read `<stem>.json` automatically when

@@ -85,7 +85,7 @@ path = predictor.export("onnx", "model.onnx")                 # default precisio
 path = predictor.export("coreml", "model_int8.mlpackage", precision="int8")
 ```
 
-`export(target="onnx", output=None, precision=None)` returns the path written. Without `output`, it writes `model.<extension>` in the current directory. An `output` without the target's extension gets it added: `export("openvino", "street")` writes `street.xml`.
+`export(target="onnx", output=None, precision=None, *, raw_engine=False)` returns the path written. Without `output`, it writes `model.<extension>` in the current directory. An `output` without the target's extension gets it added: `export("openvino", "street")` writes `street.xml`. Pass `raw_engine=True` (or `--raw-engine` on the command line) with `tensorrt` to write a bare `.engine` file and a sibling `.json` metadata file instead of a header-prefixed `.engine`.
 
 ## The exported graph
 
@@ -97,14 +97,28 @@ The exported model contains only five operations: 1×1 and 3×3 convolutions, Re
 
 ### Running without Mayaku
 
-`from_pretrained("model.onnx")` runs the graph in its runtime and the post-processing in Python, so the Mayaku package is still required. To run an exported model from another language or an embedded system, you must implement the post-processing yourself. The reference is `mayaku/inference/decode.py`. Everything it needs, including output names, strides, box-distribution bins (`reg_max`) and thresholds, is in the embedded metadata:
+`from_pretrained("model.onnx")` runs the graph in its runtime and the post-processing in Python, so the Mayaku package is still required. To run an exported model from C++, Swift, TypeScript or an embedded system without Python or PyTorch, Mayaku ships three standalone, zero-dependency reference decoders for detection and instance segmentation:
+
+| Target language | File in repository (and `mayaku/deploy/` in the wheel) | Runtime targets |
+|---|---|---|
+| **C++17** | `deploy/cpp/mayaku_decode.h` | TensorRT, OpenVINO C++, ONNX Runtime C++, ESP-DL / MCU INT8 runtimes |
+| **Swift** | `deploy/swift/MayakuDecode.swift` | Core ML (`.mlpackage`) on iOS and macOS |
+| **TypeScript** | `deploy/web/mayaku_decode.ts` | Browser `onnxruntime-web` (WASM / WebGPU) and Node.js |
+
+Print the installed folder from Python:
+
+```bash
+python -c "import mayaku, os; print(os.path.dirname(mayaku.__file__) + '/deploy')"
+```
+
+Each file implements letterbox preprocessing, sidecar JSON parsing, DFL box decoding, class-aware NMS and 233-parameter dynamic instance-mask decoding, parity-tested against `mayaku/inference/decode.py`. Everything a decoder needs—class names, `canvas_hw`, output names, `strides`, `reg_max`, thresholds and mask layout—lives in the embedded metadata:
 
 | Format | Where the metadata lives |
 |---|---|
 | ONNX | `metadata_props`, key `mayaku` (JSON string) |
 | Core ML | `user_defined_metadata["mayaku"]` |
 | OpenVINO | `rt_info`, key `mayaku` |
-| TensorRT | A length-prefixed JSON header in front of the engine bytes: a 4-byte little-endian length, then the JSON, then the engine |
+| TensorRT | Default: a 4-byte little-endian length + JSON header in front of the engine bytes. With `--raw-engine`: a sibling `<stem>.json` file next to the bare `.engine` |
 
 Read it from Python:
 
@@ -115,7 +129,28 @@ meta = json.loads(next(p.value for p in onnx.load("model.onnx").metadata_props i
 print(meta["class_names"], meta["canvas_hw"], meta["outputs"], meta["decode"])
 ```
 
-A TensorRT `.engine` written by Mayaku is not a plain engine file. Strip the header before passing the bytes to `trt.Runtime.deserialize_cuda_engine`, with `mayaku.inference.export.metadata.strip_tensorrt_header(path)` or by skipping `4 + length` bytes.
+From C++ with `deploy/cpp/mayaku_decode.h` (handles both default `.engine` files and `--raw-engine` pairs):
+
+```cpp
+#include "mayaku_decode.h"
+
+std::string sidecar_json;
+std::vector<uint8_t> engine_bytes = mayaku::read_tensorrt_engine("model.engine", &sidecar_json);
+mayaku::Config cfg = mayaku::parse_sidecar_json(sidecar_json);
+
+std::vector<float> input_nchw(3 * cfg.canvas_h * cfg.canvas_w);
+mayaku::letterbox_planar_rgb(bgr_ptr, orig_h, orig_w, cfg.canvas_h, cfg.canvas_w, input_nchw.data());
+// Run `input_nchw` through TensorRT / ONNX Runtime / OpenVINO to fill `output_ptrs`...
+std::vector<mayaku::Detection> dets = mayaku::decode_outputs(output_ptrs, cfg, orig_h, orig_w);
+```
+
+For tools that load `.engine` files directly without stripping Mayaku's header (`trtexec`, NVIDIA DeepStream, Triton Inference Server), export with `--raw-engine`:
+
+```bash
+mayaku export tensorrt best.pt --raw-engine --output model.engine   # writes model.engine + model.json
+```
+
+`from_pretrained("model.engine")` and `mayaku eval model.engine` read `model.json` automatically when the `.engine` carries no inline header. To strip the header from a default `.engine` in Python, call `mayaku.inference.export.metadata.strip_tensorrt_header(path)`.
 
 ## int8
 
