@@ -207,6 +207,17 @@ def train(
             cfg, changes = apply_auto_config(cfg, coco, pinned, finetune=pretrained is not None)
     for path, old, new in changes if state is None else ():
         log(f"[mayaku.train] auto-config {path}: {old} -> {new}")
+    if (state is None and cfg.auto_config.enabled and "train.batch" not in pinned
+            and dev.kind == "cuda" and cfg.model.tier in ("m", "l")
+            and cfg.input.size_budget >= 832 and cfg.train.batch // world > 4):
+        # 12-16 GB GPUs OOM on m/l at 832+ with default micro-batch 8 under QAT;
+        # halving keeps the exact same gradient batch (`lr_ref_batch=64`) via accumulation.
+        vram = torch.cuda.get_device_properties(0).total_memory
+        if vram < 16 * 1024**3:
+            old_b, new_b = cfg.train.batch, max(world, 4 * world)
+            cfg = merge_overrides(cfg, {"train": {"batch": new_b}})
+            log(f"[mayaku.train] auto-config train.batch: {old_b} -> {new_b} "
+                f"({vram / 1024**3:.1f} GB GPU, gradient batch stays {cfg.train.lr_ref_batch})")
     if state is not None and resumed["class_names"] != coco.class_names:
         raise ValueError(f"{train_annotations or train_images} is not the dataset this run "
                          "was training on")

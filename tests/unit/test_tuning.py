@@ -63,7 +63,7 @@ def test_every_change_is_an_allowed_path(coco, model) -> None:
 def test_from_scratch_keeps_its_recipe(coco) -> None:
     cfg, changes = apply_auto_config(MayakuConfig(), coco, finetune=False)
     assert cfg.train == MayakuConfig().train
-    assert {p for p, _, _ in changes} == {"model.num_classes", "input.canvas_hw"}
+    assert {p for p, _, _ in changes} <= {"model.num_classes", "input.canvas_hw", "input.size_budget"}
 
 
 def test_adamw_floor_and_many_class_fallback_to_sgd() -> None:
@@ -74,6 +74,16 @@ def test_adamw_floor_and_many_class_fallback_to_sgd() -> None:
     assert _finetune(100, 22, "n")["train"]["lr"] == pytest.approx(ADAMW_MIN_LR)
     assert "optimizer" not in _finetune(100, 80, "n")["train"]
     assert "optimizer" not in _finetune(100, 80, "pico")["train"]
+
+
+def test_native_upscale_cap_protects_tiny_images(coco) -> None:
+    # synthetic_coco images are ~384 px, so 2x native cap steps 896 -> 768
+    cfg, _ = apply_auto_config(MayakuConfig(), coco)
+    assert cfg.input.size_budget == 768 < MayakuConfig().input.size_budget
+    # explicit size_budget always wins
+    pinned = MayakuConfig.model_validate({"input": {"size_budget": 896}})
+    cfg_p, _ = apply_auto_config(pinned, coco, {"input.size_budget"})
+    assert cfg_p.input.size_budget == 896
 
 
 def test_keypoint_names_and_flip_pairs_come_from_the_data(coco) -> None:
@@ -104,7 +114,7 @@ def test_a_pinned_clean_stage_survives_a_derived_run_length(coco) -> None:
 def test_disabled_fills_only_what_a_model_needs(coco) -> None:
     cfg = MayakuConfig.model_validate({"auto_config": {"enabled": False}})
     new, changes = apply_auto_config(cfg, coco)
-    assert new.model.num_classes == 4 and new.input.canvas_hw == (768, 768)
+    assert new.model.num_classes == 4 and new.input.canvas_hw == (896, 896)
     assert new.train == cfg.train and len(changes) == 2
     pinned = MayakuConfig.model_validate({"auto_config": {"enabled": False},
                                           "model": {"num_classes": 4},

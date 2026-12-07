@@ -160,7 +160,7 @@ class InputConfig(_BaseModel):
     `size_budget` to such a canvas.
     """
 
-    size_budget: Annotated[int, Field(gt=0)] = 768
+    size_budget: Annotated[int, Field(gt=0)] = 896
     canvas_hw: tuple[int, int] | None = None
 
     @property

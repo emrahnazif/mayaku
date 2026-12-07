@@ -27,7 +27,7 @@ from mayaku.model.quant import is_qat
 def test_defaults() -> None:
     c = MayakuConfig()
     assert c.model.tier == "n" and c.model.num_classes is None
-    assert c.input.size_budget == 768 and c.input.canvas_hw is None
+    assert c.input.size_budget == 896 and c.input.canvas_hw is None
     assert c.train == BASE and c.train.aug == DEFAULT_AUG
     assert c.auto_config.enabled
 

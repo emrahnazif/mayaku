@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Default `input.size_budget` raised from `768` to `896` (`14×64`), with auto-config capping
+  upscaling at `2×` the dataset's median native resolution (floor `512`) for standard tiers,
+  an automatic `< 16 GB` GPU micro-batch guardrail (`8 → 4` for `m`/`l` at `>= 832`, keeping
+  `lr_ref_batch=64` accumulation), and `ADAMW_TIERS` gated to `nc <= 30` with a `0.0005` LR floor
+  (falling back to `SGD 0.01` on many-class datasets like COCO-80).
 - Trainer now saves `last.pt` and resumable `state.pt` immediately after BN recalibration and
   before end-of-epoch evaluation so an evaluation crash or OOM never loses a completed epoch.
 - Added three microcontroller and edge-chip model tiers (`pico` 0.53M, `tiny` 0.93M, `micro` 1.98M

@@ -30,6 +30,8 @@ strength on small datasets is carried over from mayaku 2.x and still open.
 
 from __future__ import annotations
 
+import math
+import statistics
 from collections.abc import Collection, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
@@ -52,6 +54,7 @@ AUTO_PATHS: Final = OPTIMIZER_PATHS | frozenset({
     "model.seg",
     "model.keypoints.names",
     "model.keypoints.flip_pairs",
+    "input.size_budget",
     "input.canvas_hw",
     "train.epochs",
     "train.final_frac",
@@ -62,6 +65,13 @@ AUTO_PATHS: Final = OPTIMIZER_PATHS | frozenset({
 #: Below this image count there is too little signal to pick a fine-tune
 #: schedule; only the structural facts are applied.
 MIN_IMAGES_FOR_AUTO_CONFIG: Final = 10
+
+# Lower bound when auto-config caps `input.size_budget` at 2x median native
+# image resolution so tiny low-res datasets (e.g. 224-300 px) are not blown up
+# 3-4x while 640 px+ datasets keep the full 896 default.
+MIN_AUTO_SIZE_BUDGET: Final = 512
+MAX_NATIVE_UPSCALE: Final = 2.0
+_SMALL_CHIP_TIERS: Final = frozenset({"pico", "tiny", "micro"})
 
 # Fine-tune run length, at any dataset size (babasu, YOLO and RF-DETR all
 # fine-tune for 100 epochs).
@@ -93,12 +103,31 @@ _MOSAIC_BY_SIZE: Final = (
 )
 
 
-def _structural(coco: CocoLabels, cfg: MayakuConfig) -> dict[str, Any]:
+def _auto_size_budget(coco: CocoLabels, cfg: MayakuConfig) -> int:
+    """Cap `cfg.input.size_budget` at `MAX_NATIVE_UPSCALE` times the dataset's
+    median native `sqrt(H * W)` (snapped down to `cfg.model.align`, floored at
+    `MIN_AUTO_SIZE_BUDGET`) for standard tiers so tiny low-res images are not
+    upscaled 3-4x."""
+    budget = cfg.input.size_budget
+    if len(coco.shapes) == 0 or cfg.model.tier in _SMALL_CHIP_TIERS:
+        return budget
+    native = statistics.median(math.sqrt(h * w) for h, w in coco.shapes)
+    align = cfg.model.align
+    cap = max(MIN_AUTO_SIZE_BUDGET, (int(MAX_NATIVE_UPSCALE * native) // align) * align)
+    return min(budget, cap)
+
+
+def _structural(coco: CocoLabels, cfg: MayakuConfig, budget_pinned: bool = False) -> dict[str, Any]:
     """The dataset's structural facts as config overrides."""
+    budget = cfg.input.size_budget if budget_pinned else _auto_size_budget(coco, cfg)
+    inp: dict[str, Any] = {
+        "canvas_hw": canvas_for_data(coco.shapes, budget, cfg.model.align),
+    }
+    if budget != cfg.input.size_budget:
+        inp["size_budget"] = budget
     out: dict[str, Any] = {
         "model": {"num_classes": len(coco.cat_ids)},
-        "input": {"canvas_hw": canvas_for_data(coco.shapes, cfg.input.size_budget,
-                                               cfg.model.align)},
+        "input": inp,
     }
     if cfg.model.seg and not coco.has_masks:
         # a segmentation checkpoint fine-tuned on box-only data: no mask to learn
@@ -153,10 +182,12 @@ def apply_auto_config(cfg: MayakuConfig, coco: CocoLabels, user_set_paths: Colle
     """
     overrides: dict[str, Any] = {}
     if cfg.auto_config.enabled:
+        pinned = set(user_set_paths)
         tuned = (_finetune(len(coco.shapes), len(coco.cat_ids), cfg.model.tier,
-                           optimizer=not OPTIMIZER_PATHS & set(user_set_paths))
+                           optimizer=not OPTIMIZER_PATHS & pinned)
                  if finetune else {})
-        overrides = _structural(coco, cfg) | tuned
+        budget_pinned = bool({"input.size_budget", "input.canvas_hw"} & pinned)
+        overrides = _structural(coco, cfg, budget_pinned=budget_pinned) | tuned
         overrides = _filter_unset(overrides, user_set_paths)
     new = merge_overrides(cfg, overrides)
     required = _required(coco, new)
