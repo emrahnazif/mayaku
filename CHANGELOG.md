@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Changed default:** TensorRT and OpenVINO exports are now int8 (they were fp16 and fp32). A model
+  not trained for int8 still exports as before, with a message. Pass `--precision fp16` or
+  `--precision fp32` for the old result.
 - Auto-config turns the horizontal flip off when classes encode the side of the image, such as
   numbered left and right teeth. A flip that keeps the class would teach the wrong label on every
   flipped image. It fires when the training labels have at least two mirror pairs of classes:

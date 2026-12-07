@@ -43,6 +43,7 @@ from mayaku.model.quant import deploy_mode
 PRECISIONS = ("fp16", "fp32", "int8")
 REGRID_INT8 = False   # trained symmetric grid until the whole grid is measured on the Neural Engine
 QUANT_SKIPS = False   # Core ML adds run in fp16; quantized skips add redundant Q/DQ and fail ANE compile >=800px
+SYMMETRIC_INT8 = False   # int8 also runs affine activation ranges
 
 
 def runnable() -> bool:

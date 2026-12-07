@@ -35,16 +35,18 @@ det = predictor("photo.jpg")
 |---|---|---|---|
 | `onnx` | `.onnx` | `fp32`, `int8` | onnxruntime: CPU, or CUDA with `onnxruntime-gpu` |
 | `coreml` | `.mlpackage` | `fp16`, `fp32`, `int8` | Apple devices: Neural Engine, GPU, CPU |
-| `openvino` | `.xml` + `.bin` | `fp32`, `fp16`, `int8` | Intel CPUs, integrated GPUs, NPUs |
-| `tensorrt` | `.engine` | `fp16`, `int8`, `fp32` | NVIDIA GPUs |
+| `openvino` | `.xml` + `.bin` | `int8`, `fp32`, `fp16` | Intel CPUs, integrated GPUs, NPUs |
+| `tensorrt` | `.engine` | `int8`, `fp16`, `fp32` | NVIDIA GPUs |
 
 Each target's runtime is installed the first time it is needed (see [Installation](/docs/installation.md)).
 
 Choose a precision with `--precision`:
 
 ```bash
-mayaku export tensorrt best.pt --precision int8 --output model_int8.engine
+mayaku export tensorrt best.pt --precision fp16 --output model_fp16.engine
 ```
+
+TensorRT and OpenVINO default to `int8`. A model that can't run int8 there (see [int8](#int8)) exports as `fp16` (TensorRT) or `fp32` (OpenVINO) instead, and the command says so.
 
 Without `--output`, the file is written next to the checkpoint with the target's extension: `runs/exp/train/best.pt` becomes `runs/exp/train/best.onnx`.
 

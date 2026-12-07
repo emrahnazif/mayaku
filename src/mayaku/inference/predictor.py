@@ -213,7 +213,7 @@ class Predictor(Runner):
     def export(self, target: str = "onnx", output: str | Path | None = None,
                precision: str | None = None) -> Path:
         """Write a deployable artifact with this model's sidecar embedded;
-        `precision` defaults to the target's first. See
+        `precision` defaults to the target's. See
         `mayaku.inference.export.export`."""
         from mayaku.inference.export import export
 

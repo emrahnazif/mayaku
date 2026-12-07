@@ -19,9 +19,10 @@ from mayaku.inference.export.onnx import onnx_graph
 from mayaku.inference.preprocess import Canvases, planar
 from mayaku.model import Detector
 
-PRECISIONS = ("fp32", "fp16", "int8")
+PRECISIONS = ("int8", "fp32", "fp16")
 REGRID_INT8 = True    # one-sided int8 ranges get the whole grid (`mayaku.model.quant`)
 QUANT_SKIPS = True    # residual skips quantized, as trained
+SYMMETRIC_INT8 = False   # int8 also runs affine activation ranges
 
 
 def runnable() -> bool:

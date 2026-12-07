@@ -39,9 +39,10 @@ from mayaku.inference.preprocess import Canvases, planar_tensor
 from mayaku.model import Detector
 from mayaku.utils.requirements import require
 
-PRECISIONS = ("fp16", "int8", "fp32")
+PRECISIONS = ("int8", "fp16", "fp32")
 REGRID_INT8 = False   # no zero point: int8 keeps the trained symmetric grid (`mayaku.model.quant`)
 QUANT_SKIPS = True    # quantized skips let TensorRT fuse each add into its conv
+SYMMETRIC_INT8 = True   # int8 runs symmetric activation ranges only
 
 
 _WORKSPACE = 1 << 30
@@ -121,14 +122,9 @@ def write(model: Detector, path: Path, canvas: tuple[int, int], precision: str,
     the model; a larger fixed batch for throughput)."""
     import tensorrt as trt
 
-    from mayaku.model.quant import activation_scheme
-
     if not torch.cuda.is_available():
         raise RuntimeError("building a TensorRT engine needs a CUDA GPU")
     int8 = precision == "int8"
-    if int8 and activation_scheme(model) != "symmetric":
-        raise ValueError("TensorRT runs int8 with symmetric activation ranges only; this model "
-                         "was trained affine (train with model.qat_activations=symmetric)")
     strongly_typed = int(trt.__version__.split(".")[0]) >= 11
     logger = trt.Logger(trt.Logger.ERROR)
     builder = trt.Builder(logger)

@@ -25,7 +25,13 @@ from mayaku.inference.decode import (
     host_side,
     predict_decode,
 )
-from mayaku.inference.export import TARGETS, _with_suffix, export, open_session
+from mayaku.inference.export import (
+    TARGETS,
+    _with_suffix,
+    default_precision,
+    export,
+    open_session,
+)
 from mayaku.inference.export.metadata import embed_sidecar, read_sidecar, strip_tensorrt_header
 from mayaku.inference.preprocess import letterbox_batch
 from mayaku.model.quant import qdq_export
@@ -308,6 +314,24 @@ def test_export_refuses_what_a_target_or_model_cannot_do(predictor, tmp_path) ->
     plain = {**predictor.sidecar, "quant": {**predictor.sidecar["quant"], "qat": False}}
     with pytest.raises(ValueError, match="quantization-aware"):
         export(predictor.model, plain, "onnx", tmp_path / "m.onnx", "int8")
+
+
+def test_default_precision_is_int8_only_for_models_trained_for_it(predictor, capsys) -> None:
+    def defaults(sidecar):
+        return {t: default_precision(predictor.model, sidecar, t) for t in TARGETS}
+
+    float_ones = {"onnx": "fp32", "coreml": "fp16"}
+    assert defaults(predictor.sidecar) == {**float_ones, "openvino": "int8", "tensorrt": "int8"}
+    assert not capsys.readouterr().err
+    plain = {**predictor.sidecar, "quant": {**predictor.sidecar["quant"], "qat": False}}
+    assert defaults(plain) == {**float_ones, "openvino": "fp32", "tensorrt": "fp16"}
+    assert "train it with model.qat" in capsys.readouterr().err
+
+
+def test_affine_ranges_default_to_fp16_on_tensorrt(predictor, monkeypatch) -> None:
+    monkeypatch.setattr("mayaku.inference.export.activation_scheme", lambda m: "affine")
+    assert default_precision(predictor.model, predictor.sidecar, "tensorrt") == "fp16"
+    assert default_precision(predictor.model, predictor.sidecar, "openvino") == "int8"
 
 
 def test_export_adds_the_target_extension(tmp_path) -> None:
