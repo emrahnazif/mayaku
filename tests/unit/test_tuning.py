@@ -66,6 +66,16 @@ def test_from_scratch_keeps_its_recipe(coco) -> None:
     assert {p for p, _, _ in changes} == {"model.num_classes", "input.canvas_hw"}
 
 
+def test_adamw_floor_and_many_class_fallback_to_sgd() -> None:
+    from mayaku.tuning.recipe import ADAMW_MIN_LR, _finetune
+
+    # Small class counts keep 0.01 / (4 + nc); 17..30 floor at 0.0005; >30 fall back to SGD
+    assert _finetune(100, 1, "n")["train"]["lr"] == pytest.approx(0.002)
+    assert _finetune(100, 22, "n")["train"]["lr"] == pytest.approx(ADAMW_MIN_LR)
+    assert "optimizer" not in _finetune(100, 80, "n")["train"]
+    assert "optimizer" not in _finetune(100, 80, "pico")["train"]
+
+
 def test_keypoint_names_and_flip_pairs_come_from_the_data(coco) -> None:
     cfg = MayakuConfig(model=ModelConfig(keypoints=KeypointConfig(num=3)))
     cfg, _ = apply_auto_config(cfg, coco)

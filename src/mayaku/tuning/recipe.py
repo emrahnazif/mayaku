@@ -73,12 +73,16 @@ FINETUNE_EPOCHS: Final = 100
 # than the from-scratch values (0.16, 5 ATSS epochs) for warm starts.
 FINETUNE_FINAL_FRAC: Final = 0.2
 
-# Tiers that fine-tune with AdamW at ADAMW_LR / (4 + classes), the fit
-# Ultralytics' automatic optimizer choice uses; the rest keep the recipe's SGD.
+# Tiers that fine-tune with AdamW at max(ADAMW_MIN_LR, ADAMW_LR / (4 + classes))
+# on small/medium class counts (`nc <= ADAMW_MAX_CLASSES`), the fit Ultralytics'
+# automatic optimizer choice uses; many-class datasets (e.g. COCO-80) and larger
+# tiers keep the recipe's SGD 0.01 so newly initialized heads are not starved.
 # Measured paired on small datasets: nano gains about half an AP from AdamW
 # (44 datasets), medium loses about as much (24); s and l are unmeasured.
 ADAMW_TIERS: Final = frozenset({"pico", "tiny", "micro", "n"})
 ADAMW_LR: Final = 0.01
+ADAMW_MIN_LR: Final = 0.0005
+ADAMW_MAX_CLASSES: Final = 30
 
 # (upper exclusive image count, mosaic probability) for small datasets, carried
 # over from mayaku 2.x; larger ones keep the recipe's own augmentation.
@@ -129,8 +133,9 @@ def _finetune(num_images: int, nc: int, tier: str, optimizer: bool = True) -> di
         return {}
     train: dict[str, Any] = {"epochs": FINETUNE_EPOCHS, "final_frac": FINETUNE_FINAL_FRAC,
                              "assigner_warmup": 0}
-    if optimizer and tier in ADAMW_TIERS:
-        train |= {"optimizer": "adamw", "lr": round(ADAMW_LR / (4 + nc), 6)}
+    if optimizer and tier in ADAMW_TIERS and nc <= ADAMW_MAX_CLASSES:
+        train |= {"optimizer": "adamw",
+                  "lr": max(ADAMW_MIN_LR, round(ADAMW_LR / (4 + nc), 6))}
     mosaic = next((m for upper, m in _MOSAIC_BY_SIZE if num_images < upper), None)
     if mosaic is not None:
         train["aug"] = {"mosaic": mosaic}
