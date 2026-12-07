@@ -188,15 +188,42 @@ Which one to start from: if a [ready-to-use model](#ready-to-use-models) covers 
 cameras, use it as it is. If one comes close (your own classes, an unusual camera), fine-tune it.
 Otherwise fine-tune a base model.
 
-**Base models: fine-tune these on your data.** Pretrained on Objects365; detection and
-segmentation train from COCO JSON.
+### Ready-to-use models
 
-| Name | Task | Params | GMACs (640) | Status |
-|---|---|---:|---:|---|
-| `mayaku-n-det` | detection | 5.2M | 6.7 | released |
-| `mayaku-n-seg` | detection + instance masks | 5.3M | 7.1 | released |
-| `mayaku-m-det` | detection | 32.4M | 46.3 | released |
-| `mayaku-m-seg` | detection + instance masks | 32.7M | 47.3 | released |
+Finished models for common scenes at a fixed input size — download by name and run directly.
+
+| Model | Task | Params | Input size | Classes |
+|---|---|---:|---:|---:|
+| `mayaku-n-det-street` | detection | 5.2M | 800 px | 22 |
+| `mayaku-n-seg-street` | detection + instance masks | 5.3M | 800 px | 22 |
+| `mayaku-m-det-street` | detection | 32.4M | 800 px | 22 |
+| `mayaku-m-seg-street` | detection + instance masks | 32.7M | 800 px | 22 |
+| `mayaku4-pico-person` | detection (person) | 0.53M | 256 px | 1 |
+| `mayaku4-tiny-person` | detection (person) | 0.93M | 416 px | 1 |
+
+### Pre-trained base models (for fine-tuning)
+
+Pretrained on Objects365 as starting points for fine-tuning on your own data (square or
+rectangular inputs, canvas aligned to 64 px). Latencies are measured end-to-end at `768 px`,
+batch 1 (uint8 BGR in RAM to final boxes).
+
+| Model | Params | Input range | RTX 3060 INT8 (E2E) | RTX 3060 FP16 (E2E) | M1 Max ANE FP16 (E2E) |
+|---|---:|---|---:|---:|---:|
+| `mayaku4-n` | 11.5M | 512–896 px | 1.84 ms (543 FPS) | 2.42 ms (413 FPS) | 9.29 ms (108 FPS) |
+| `mayaku4-s` | 28.8M | 512–896 px | 2.59 ms (386 FPS) | 3.81 ms (262 FPS) | 13.43 ms (74 FPS) |
+| `mayaku4-m` | 65.9M | 512–896 px | 3.80 ms (263 FPS) | 6.31 ms (158 FPS) | 23.83 ms (42 FPS) |
+| `mayaku4-l` | 117.2M | 512–896 px | 4.78 ms (209 FPS) | 8.84 ms (113 FPS) | 36.41 ms (27 FPS) |
+
+### Pre-trained base models for microcontrollers & edge chips
+
+Same five-operation deploy graph with 16-channel SIMD alignment (canvas aligned to 32 px) for
+int8 execution on MCUs, AI cameras and low-power CPUs.
+
+| Model | Params | GFLOPs (range) | Input range | Typical targets |
+|---|---:|---:|---|---|
+| `mayaku4-pico` | 0.53M | 0.14–0.38 *(0.18 @ 256×192)* | 192–320 px | ESP32-S3/P4, STM32N6, IMX500 |
+| `mayaku4-tiny` | 0.93M | 0.36–1.09 *(0.50 @ 416×224)* | 256–448 px | ESP32-P4, RV1103/1106, Pi Zero/4 |
+| `mayaku4-micro` | 1.98M | 1.82–4.10 *(2.78 @ 640×352)* | 384–576 px | RV1126, Raspberry Pi 5, Intel N100 |
 
 `mayaku download --list` shows what is hosted.
 
