@@ -102,7 +102,7 @@ mayaku predict WEIGHTS IMAGE [--conf C] [--output FILE] [--device D]
 Write a deployment file. The file's outputs are checked against the PyTorch model before the command succeeds. See [Export and deployment](/docs/deployment/export.md).
 
 ```bash
-mayaku export TARGET WEIGHTS [--output FILE] [--precision P]
+mayaku export TARGET WEIGHTS [--output FILE] [--precision P] [--raw-engine]
 ```
 
 | Argument / option | Meaning |
@@ -111,6 +111,7 @@ mayaku export TARGET WEIGHTS [--output FILE] [--precision P]
 | `WEIGHTS` | Checkpoint or hosted model name. An exported file can't be exported again. |
 | `--output FILE` | Output path. Default: next to the checkpoint, with the target's extension (`.onnx`, `.mlpackage`, `.xml`, `.engine`). |
 | `--precision P` | `fp32`, `fp16` or `int8`, as the target supports. Default: `int8` for TensorRT and OpenVINO (`fp16` and `fp32` for a model not trained for int8), `fp16` for Core ML, `fp32` for ONNX. |
+| `--raw-engine` | TensorRT only: write an unprefixed `.engine` binary (for `trtexec`, DeepStream or Triton) and save the metadata next to it as `<stem>.json`. |
 
 Prints the path written.
 

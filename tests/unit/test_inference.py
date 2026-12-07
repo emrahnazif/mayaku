@@ -431,17 +431,26 @@ def test_export_rejects_a_graph_that_drifts(predictor, tmp_path, monkeypatch) ->
         export(predictor.model, predictor.sidecar, "onnx", tmp_path / "m.onnx")
 
 
-def test_tensorrt_sidecar_header_round_trip(tmp_path) -> None:
+def test_tensorrt_sidecar_header_round_trip(tmp_path, predictor) -> None:
     """An engine has no metadata slot: the sidecar goes in a length-prefixed
-    header, which reading recovers and stripping removes byte-exactly."""
+    header (or a sibling `.json` with `--raw-engine`), which reading recovers
+    and stripping leaves byte-exact."""
+    from mayaku.inference.export.metadata import write_sidecar_file
+
     engine = tmp_path / "m.engine"
     engine.write_bytes(b"\x00\x01ENGINE-BYTES")
     embed_sidecar(engine, "tensorrt", {"schema_version": 2, "x": "é"})
     assert read_sidecar(engine, "tensorrt")["x"] == "é"
     assert strip_tensorrt_header(engine) == b"\x00\x01ENGINE-BYTES"
     bare = tmp_path / "bare.engine"
-    bare.write_bytes(b"\x00\x01ENGINE-BYTES")
+    bare.write_bytes(b"ftrt\x00\x01ENGINE-BYTES")   # "ftrt" = 1.95 GB LE int if misread as length
     assert read_sidecar(bare, "tensorrt") is None and strip_tensorrt_header(bare) == bare.read_bytes()
+    side = write_sidecar_file(bare, {"schema_version": 2, "x": "raw"})
+    assert side == tmp_path / "bare.json" and side.is_file()
+    assert read_sidecar(bare, "tensorrt")["x"] == "raw"
+    assert strip_tensorrt_header(bare) == b"ftrt\x00\x01ENGINE-BYTES"
+    with pytest.raises(ValueError, match="tensorrt exports only"):
+        export(predictor.model, predictor.sidecar, "onnx", tmp_path / "m.onnx", raw_engine=True)
 
 
 def test_decode_candidates_matches_host_nms_and_handles_empty_and_large() -> None:

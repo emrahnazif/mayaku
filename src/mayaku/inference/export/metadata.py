@@ -12,7 +12,8 @@ Per-format slot:
 * OpenVINO  — model ``rt_info``
 * TensorRT  — the ``.engine`` is opaque binary with no metadata slot, so the
   JSON is length-prefixed in front of the engine bytes (``<4-byte LE len><json>
-  <engine>``); `strip_tensorrt_header` removes it before deserialising.
+  <engine>``); `strip_tensorrt_header` removes it before deserialising. With
+  ``--raw-engine`` the JSON is a sibling ``<stem>.json`` instead.
 
 The JSON is written compact (no spaces) so it survives OpenVINO ``rt_info``
 (which historically splits string values on whitespace).
@@ -24,7 +25,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-__all__ = ["RUNTIME", "SIDECAR_KEY", "SUFFIX_TO_TARGET", "embed_sidecar", "read_sidecar", "target_from_suffix"]
+__all__ = ["RUNTIME", "SIDECAR_KEY", "SUFFIX_TO_TARGET", "embed_sidecar", "read_sidecar",
+           "strip_tensorrt_header", "target_from_suffix", "write_sidecar_file"]
 
 from mayaku.utils.checkpoint import SIDECAR_KEY
 from mayaku.utils.requirements import require
@@ -165,6 +167,14 @@ def _read_openvino(path: Path) -> str | None:
 _TRT_LEN_BYTES = 4
 
 
+def write_sidecar_file(path: Path, sidecar: dict[str, Any]) -> Path:
+    """Write ``sidecar`` next to ``path`` as ``<stem>.json`` (used with
+    ``--raw-engine`` so ``.engine`` stays a pure TensorRT binary)."""
+    dest = path.with_suffix(".json")
+    dest.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+    return dest
+
+
 def _embed_tensorrt(path: Path, blob: str) -> None:
     data = path.read_bytes()
     payload = blob.encode("utf-8")
@@ -172,22 +182,39 @@ def _embed_tensorrt(path: Path, blob: str) -> None:
     path.write_bytes(header + payload + data)
 
 
-def _read_tensorrt(path: Path) -> str | None:
+def _read_tensorrt_header(path: Path) -> str | None:
+    size = path.stat().st_size
     with open(path, "rb") as f:                 # the header only, not the engine
         head = f.read(_TRT_LEN_BYTES)
         if len(head) < _TRT_LEN_BYTES:
             return None
-        blob = f.read(int.from_bytes(head, "little"))
+        n = int.from_bytes(head, "little")
+        if not (2 <= n <= size - _TRT_LEN_BYTES):
+            return None
+        first = f.read(1)
+        if first != b"{":
+            return None
+        blob = first + f.read(n - 1)
     try:
-        return blob.decode("utf-8") if blob.startswith(b"{") else None
+        return blob.decode("utf-8")
     except UnicodeDecodeError:
         return None
 
 
+def _read_tensorrt(path: Path) -> str | None:
+    inline = _read_tensorrt_header(path)
+    if inline is not None:
+        return inline
+    side = path.with_suffix(".json")
+    return side.read_text(encoding="utf-8") if side.is_file() else None
+
+
 def strip_tensorrt_header(path: Path) -> bytes:
     """The raw engine bytes of a ``.engine`` that may carry a sidecar header
-    (``<len><json>`` in front, from `_embed_tensorrt`); a file without one is
-    returned whole."""
-    data = path.read_bytes()
-    blob = _read_tensorrt(path)
-    return data[_TRT_LEN_BYTES + len(blob.encode("utf-8")):] if blob else data
+    (``<len><json>`` in front, from `_embed_tensorrt`); a file without one (for
+    example ``--raw-engine`` with a sibling ``.json``) is returned whole."""
+    blob = _read_tensorrt_header(path)
+    with open(path, "rb") as f:
+        if blob:
+            f.seek(_TRT_LEN_BYTES + len(blob.encode("utf-8")))
+        return f.read()

@@ -5,8 +5,8 @@
                  [--epochs N] [--size-budget S] [--set key=value ...]
                  [--device D] [--resume STATE]
     mayaku eval WEIGHTS --annotations A --images I [--output DIR] [--device D]
-    mayaku predict WEIGHTS IMAGE [--conf C] [--output FILE] [--device D]
-    mayaku export TARGET WEIGHTS [--output FILE]
+    mayaku predict WEIGHTS SOURCE [--conf C] [--output PATH] [--device D]
+    mayaku export TARGET WEIGHTS [--output FILE] [--precision P] [--raw-engine]
     mayaku download [NAME] [--list] [--all]
 
 ``--set`` takes any config field by its dotted path, e.g.
@@ -149,6 +149,9 @@ def _export(
     precision: str | None = typer.Option(
         None, "--precision",
         help="fp32, fp16 or int8 (int8: quantization-aware models); default per target."),
+    raw_engine: bool = typer.Option(
+        False, "--raw-engine",
+        help="Write a bare TensorRT .engine with a .json sidecar next to it (for trtexec / DeepStream)."),
 ) -> None:
     """Export a trained model to a deployment target, sidecar embedded; the
     artifact's outputs are checked against the model before it is kept."""
@@ -156,11 +159,13 @@ def _export(
         target = resolve_target(target)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    if raw_engine and target != "tensorrt":
+        raise typer.BadParameter(f"--raw-engine applies to tensorrt exports only, not {target}")
     path = resolve_weights(weights)
     predictor = Predictor.from_checkpoint(path, device="cpu")
     try:
         out = predictor.export(target, output or path.with_suffix(TARGETS[target].suffix),
-                               precision)
+                               precision, raw_engine=raw_engine)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(str(out))

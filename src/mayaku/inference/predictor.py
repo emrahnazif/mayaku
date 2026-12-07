@@ -211,13 +211,16 @@ class Predictor(Runner):
         return cast(list[torch.Tensor], self.model(network_input(x, self.device)))
 
     def export(self, target: str = "onnx", output: str | Path | None = None,
-               precision: str | None = None) -> Path:
+               precision: str | None = None, *, raw_engine: bool = False) -> Path:
         """Write a deployable artifact with this model's sidecar embedded;
-        `target` "auto" picks the fastest for this machine, and `precision`
-        defaults to the target's. See `mayaku.inference.export.export`."""
+        `target` "auto" picks the fastest for this machine, `precision`
+        defaults to the target's, and `raw_engine` writes an unprefixed
+        TensorRT `.engine` with a sibling `.json`. See
+        `mayaku.inference.export.export`."""
         from mayaku.inference.export import export
 
-        return export(self.model, self.sidecar, target, output or "model", precision)
+        return export(self.model, self.sidecar, target, output or "model", precision,
+                      raw_engine=raw_engine)
 
 def from_pretrained(source: str | Path, device: str = "auto") -> Runner:
     """Load a deployable detector: a checkpoint path or model name gives a

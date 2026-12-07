@@ -113,7 +113,7 @@ def test_cli(run, data, tmp_path, monkeypatch) -> None:
     exported = []
     monkeypatch.setattr("mayaku.inference.export.auto_target", lambda: "onnx")
     monkeypatch.setattr("mayaku.inference.Predictor.export",
-                        lambda self, *a: exported.append(a))
+                        lambda self, *a, **kw: exported.append(a))
     res = cli.invoke(app, ["export", "auto", weights])
     assert res.exit_code == 0, res.output
     assert exported == [("onnx", Path(weights).with_suffix(".onnx"), None)]

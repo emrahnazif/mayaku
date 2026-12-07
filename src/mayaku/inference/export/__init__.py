@@ -148,15 +148,19 @@ def default_precision(model: Detector, sidecar: Mapping[str, Any], target: str) 
 
 
 def export(model: Detector, sidecar: Mapping[str, Any], target: str, path: str | Path,
-           precision: str | None = None) -> Path:
+           precision: str | None = None, *, raw_engine: bool = False) -> Path:
     """Write `model` (a trained `Detector`, left untouched) as a `target`
     artifact at `path` with `sidecar` embedded (the target's extension is
     added when `path` has none); a `target` of "auto" is this machine's
     (`auto_target`), and `precision` defaults to the target's
-    (`default_precision`); returns the path written. Raises if the artifact's
-    raw maps disagree with the Torch model's. Parity is skipped, with the artifact still written, only where
-    its runtime cannot run on this host (Core ML off macOS)."""
+    (`default_precision`); `raw_engine` (TensorRT only) leaves `.engine`
+    unprefixed and writes a sibling `.json` sidecar; returns the path written.
+    Raises if the artifact's raw maps disagree with the Torch model's. Parity is
+    skipped, with the artifact still written, only where its runtime cannot run
+    on this host (Core ML off macOS)."""
     target = resolve_target(target)
+    if raw_engine and target != "tensorrt":
+        raise ValueError(f"raw_engine applies to tensorrt exports only, not {target}")
     t = TARGETS[target]
     precision = precision or default_precision(model, sidecar, target)
     if precision not in t.precisions:
@@ -168,7 +172,8 @@ def export(model: Detector, sidecar: Mapping[str, Any], target: str, path: str |
     sidecar = {**sidecar, "export": {"target": target, "precision": precision}}
     if target != "tensorrt" or torch.cuda.is_available():   # else `write` explains
         require(RUNTIME[target])
-    t.module.write(m, path, canvas, precision, sidecar)
+    extra = {"raw_engine": True} if raw_engine else {}
+    t.module.write(m, path, canvas, precision, sidecar, **extra)
     if not t.module.runnable():
         return path
     err = parity(m, path, sidecar)

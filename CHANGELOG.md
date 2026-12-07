@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `mayaku export tensorrt --raw-engine` (`predictor.export("tensorrt", ..., raw_engine=True)`)
+  writes an unprefixed TensorRT `.engine` binary for `trtexec`, DeepStream and Triton alongside a
+  `<stem>.json` sidecar; `from_pretrained` and `mayaku eval` read `<stem>.json` automatically when
+  an `.engine` has no inline header.
 - `mayaku export auto` (and `predictor.export("auto")`) picks the fastest format for the machine:
   TensorRT int8 with an NVIDIA GPU, Core ML fp16 on a Mac, OpenVINO int8 on another x86-64 CPU,
   ONNX fp32 elsewhere.

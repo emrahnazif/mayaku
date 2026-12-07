@@ -33,7 +33,11 @@ import numpy as np
 import torch
 
 from mayaku.inference.decode import pack_boxes
-from mayaku.inference.export.metadata import embed_sidecar, strip_tensorrt_header
+from mayaku.inference.export.metadata import (
+    embed_sidecar,
+    strip_tensorrt_header,
+    write_sidecar_file,
+)
 from mayaku.inference.export.onnx import onnx_graph
 from mayaku.inference.preprocess import Canvases, planar_tensor
 from mayaku.model import Detector
@@ -117,7 +121,7 @@ def runnable() -> bool:
 
 
 def write(model: Detector, path: Path, canvas: tuple[int, int], precision: str,
-          sidecar: Mapping[str, Any], batch: int = 1) -> None:
+          sidecar: Mapping[str, Any], batch: int = 1, *, raw_engine: bool = False) -> None:
     """The engine at a fixed batch (1 for `export`, which checks it against
     the model; a larger fixed batch for throughput)."""
     import tensorrt as trt
@@ -165,7 +169,10 @@ def write(model: Detector, path: Path, canvas: tuple[int, int], precision: str,
     if cache_path is not None:
         _save_timing_cache(config, cache_path)
     path.write_bytes(bytes(engine))
-    embed_sidecar(path, "tensorrt", dict(sidecar))
+    if raw_engine:
+        write_sidecar_file(path, dict(sidecar))
+    else:
+        embed_sidecar(path, "tensorrt", dict(sidecar))
     print(f"[mayaku] built TensorRT {precision} engine in {elapsed:.1f}s -> {path}",
           file=sys.stderr, flush=True)
 
