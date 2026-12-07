@@ -23,7 +23,8 @@ runtime works on this host) and `Session(path, outputs, precision, device)`.
 | openvino | `.xml`       | int8, fp32, fp16             | OpenVINO         |
 | tensorrt | `.engine`    | int8, fp16, fp32             | TensorRT (CUDA)  |
 
-A default of int8 falls back to the target's next precision
+The target "auto" is the fastest of these for the machine it runs on
+(`auto_target`). A default of int8 falls back to the target's next precision
 for a model that cannot run it (`default_precision`).
 
 int8 needs a quantization-aware model and is the network it was trained as:
@@ -38,6 +39,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import math
+import platform
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -52,7 +54,7 @@ from mayaku.model import Detector
 from mayaku.model.quant import activation_scheme, deploy_mode
 from mayaku.utils.requirements import require
 
-__all__ = ["TARGETS", "Target", "export", "open_session"]
+__all__ = ["TARGETS", "Target", "export", "open_session", "resolve_target"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -104,6 +106,26 @@ _TOLERANCE = {"fp32": 1e-3, "fp16": 1e-2, "int8": 2e-1}
 _PARITY_DEVICE = {"coreml": "auto"}
 
 
+def auto_target() -> str:
+    """The fastest target for this machine: TensorRT with an NVIDIA GPU, Core
+    ML on a Mac, OpenVINO on another x86-64 CPU, else ONNX."""
+    if torch.version.cuda and torch.cuda.is_available():   # a ROCm torch reports cuda too
+        return "tensorrt"
+    if platform.system() == "Darwin":
+        return "coreml"
+    return "openvino" if platform.machine().lower() in ("x86_64", "amd64") else "onnx"
+
+
+def resolve_target(target: str) -> str:
+    """A key of `TARGETS`: "auto" becomes this machine's (`auto_target`), and
+    an unknown name raises."""
+    if target == "auto":
+        return auto_target()
+    if target not in TARGETS:
+        raise ValueError(f"unknown export target {target!r}; available: auto, {', '.join(TARGETS)}")
+    return target
+
+
 def _int8_blocker(model: Detector, sidecar: Mapping[str, Any], target: str) -> str | None:
     """Why `model` cannot run int8 on `target`, or None when it can."""
     if not sidecar["quant"]["qat"]:
@@ -129,12 +151,12 @@ def export(model: Detector, sidecar: Mapping[str, Any], target: str, path: str |
            precision: str | None = None) -> Path:
     """Write `model` (a trained `Detector`, left untouched) as a `target`
     artifact at `path` with `sidecar` embedded (the target's extension is
-    added when `path` has none); `precision` defaults to the target's
+    added when `path` has none); a `target` of "auto" is this machine's
+    (`auto_target`), and `precision` defaults to the target's
     (`default_precision`); returns the path written. Raises if the artifact's
     raw maps disagree with the Torch model's. Parity is skipped, with the artifact still written, only where
     its runtime cannot run on this host (Core ML off macOS)."""
-    if target not in TARGETS:
-        raise ValueError(f"unknown export target {target!r}; available: {', '.join(TARGETS)}")
+    target = resolve_target(target)
     t = TARGETS[target]
     precision = precision or default_precision(model, sidecar, target)
     if precision not in t.precisions:

@@ -9,6 +9,21 @@ keywords: mayaku, export, onnx, coreml, openvino, tensorrt
 `mayaku export` turns a trained checkpoint into a file for a deployment runtime: ONNX, Core ML, OpenVINO or TensorRT. Every task exports: detection, segmentation, keypoints, oriented boxes and classification.
 
 ```bash
+mayaku export auto runs/exp/train/best.pt      # the fastest format for this machine
+```
+
+`auto` looks at the machine you run it on:
+
+| Machine | Target | Precision |
+|---|---|---|
+| NVIDIA GPU | `tensorrt` | `int8` |
+| Mac | `coreml` | `fp16` |
+| Other x86-64 CPU (Intel, AMD) | `openvino` | `int8` |
+| Anything else | `onnx` | `fp32` |
+
+Run it on the machine that will serve the model, or name a target yourself:
+
+```bash
 mayaku export onnx     runs/exp/train/best.pt --output model.onnx
 mayaku export coreml   runs/exp/train/best.pt --output model.mlpackage
 mayaku export openvino runs/exp/train/best.pt --output model.xml        # writes model.bin next to it
@@ -65,6 +80,7 @@ The check is skipped, with the file still written, only when the target's runtim
 from mayaku import from_pretrained
 
 predictor = from_pretrained("runs/exp/train/best.pt", device="cpu")
+path = predictor.export("auto")                               # the fastest for this machine
 path = predictor.export("onnx", "model.onnx")                 # default precision
 path = predictor.export("coreml", "model_int8.mlpackage", precision="int8")
 ```
@@ -141,6 +157,7 @@ mayaku export coreml   best.pt --precision int8 --output model_int8.mlpackage
 ### TensorRT
 
 - Build the engine **on the machine that will serve it.** An engine is tied to the GPU model and the TensorRT version it was built with.
+- The first build on a machine is the slowest, because TensorRT times the different ways to run each layer on your GPU. Mayaku keeps those timings in `~/.cache/mayaku`, so later exports of the same model size are faster, retrained models included (nano at 768×768, int8, RTX 3060: 14.1 s, then 1.7 s).
 - Building needs a CUDA GPU. Export fails with `building a TensorRT engine needs a CUDA GPU` otherwise.
 - TensorRT 10 and 11 are supported. TensorRT 11 builds `fp16` and `int8` engines from an fp16 ONNX graph produced by NVIDIA ModelOpt, which is installed with it when needed.
 - `from_pretrained("model.engine")` runs on the GPU and keeps outputs there, so post-processing also runs on the GPU.

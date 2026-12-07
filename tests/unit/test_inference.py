@@ -28,6 +28,7 @@ from mayaku.inference.decode import (
 from mayaku.inference.export import (
     TARGETS,
     _with_suffix,
+    auto_target,
     default_precision,
     export,
     open_session,
@@ -316,6 +317,21 @@ def test_export_refuses_what_a_target_or_model_cannot_do(predictor, tmp_path) ->
         export(predictor.model, plain, "onnx", tmp_path / "m.onnx", "int8")
 
 
+@pytest.mark.parametrize(("cuda", "version", "system", "machine", "want"), [
+    (True, "12.4", "Linux", "x86_64", "tensorrt"),
+    (True, None, "Linux", "x86_64", "openvino"),       # ROCm
+    (False, None, "Darwin", "arm64", "coreml"),
+    (False, "12.4", "Windows", "AMD64", "openvino"),   # a CUDA build without a GPU
+    (False, None, "Linux", "aarch64", "onnx"),
+])
+def test_auto_target_follows_the_machine(monkeypatch, cuda, version, system, machine, want) -> None:
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+    monkeypatch.setattr(torch.version, "cuda", version)
+    monkeypatch.setattr("platform.system", lambda: system)
+    monkeypatch.setattr("platform.machine", lambda: machine)
+    assert auto_target() == want
+
+
 def test_default_precision_is_int8_only_for_models_trained_for_it(predictor, capsys) -> None:
     def defaults(sidecar):
         return {t: default_precision(predictor.model, sidecar, t) for t in TARGETS}
@@ -332,6 +348,17 @@ def test_affine_ranges_default_to_fp16_on_tensorrt(predictor, monkeypatch) -> No
     monkeypatch.setattr("mayaku.inference.export.activation_scheme", lambda m: "affine")
     assert default_precision(predictor.model, predictor.sidecar, "tensorrt") == "fp16"
     assert default_precision(predictor.model, predictor.sidecar, "openvino") == "int8"
+
+
+@pytest.mark.slow
+def test_export_auto_writes_a_loadable_int8_artifact(run, predictor, tmp_path, monkeypatch) -> None:
+    _runtime("openvino")
+    monkeypatch.setattr("mayaku.inference.export.auto_target", lambda: "openvino")
+    path = predictor.export("auto", tmp_path / "m")
+    assert path.suffix == ".xml"
+    a = from_pretrained(path, "cpu")
+    assert a.sidecar["export"] == {"target": "openvino", "precision": "int8"}
+    assert a(run[2][0]) is not None
 
 
 def test_export_adds_the_target_extension(tmp_path) -> None:

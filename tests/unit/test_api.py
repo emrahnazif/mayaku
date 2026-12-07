@@ -5,6 +5,7 @@ against its checkpoint."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 import torch
@@ -92,7 +93,7 @@ def test_warm_start_takes_the_architecture_from_the_checkpoint(run, data, tmp_pa
 
 
 @pytest.mark.slow
-def test_cli(run, data, tmp_path) -> None:
+def test_cli(run, data, tmp_path, monkeypatch) -> None:
     cli, weights = CliRunner(), str(run["final_weights"])
     image = str(data["val_images"] / "000.jpg")
     res = cli.invoke(app, ["predict", weights, image, "--conf", "0.01", "--device", "cpu"])
@@ -108,6 +109,14 @@ def test_cli(run, data, tmp_path) -> None:
     res = cli.invoke(app, ["export", "onnx", weights, "--output", str(onnx)])
     assert res.exit_code == 0 and onnx.exists(), res.output
     assert cli.invoke(app, ["export", "tflite", weights]).exit_code != 0
+    # auto: named after the machine's target, next to the checkpoint
+    exported = []
+    monkeypatch.setattr("mayaku.inference.export.auto_target", lambda: "onnx")
+    monkeypatch.setattr("mayaku.inference.Predictor.export",
+                        lambda self, *a: exported.append(a))
+    res = cli.invoke(app, ["export", "auto", weights])
+    assert res.exit_code == 0, res.output
+    assert exported == [("onnx", Path(weights).with_suffix(".onnx"), None)]
 
     res = cli.invoke(app, ["train", "--annotations", data["train_annotations"],
                            "--images", str(data["train_images"]), "--set", "train.nope=1"])

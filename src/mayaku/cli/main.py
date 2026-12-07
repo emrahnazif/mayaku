@@ -29,7 +29,7 @@ from mayaku.config import parse_assignments
 from mayaku.engine.evaluation import rle
 from mayaku.inference import Detections, Predictor, from_pretrained
 from mayaku.inference.decode import Classification
-from mayaku.inference.export import TARGETS
+from mayaku.inference.export import TARGETS, resolve_target
 from mayaku.model import obb
 from mayaku.utils.download import (
     DEFAULT_MANIFEST_URL,
@@ -143,7 +143,7 @@ def _predict(
 
 @app.command("export")
 def _export(
-    target: str = typer.Argument(..., help="onnx, coreml, openvino or tensorrt."),
+    target: str = typer.Argument(..., help="auto (the fastest for this machine), onnx, coreml, openvino or tensorrt."),
     weights: str = typer.Argument(..., help="A checkpoint or a hosted model name."),
     output: Path | None = typer.Option(None, "--output", help="Artifact path."),
     precision: str | None = typer.Option(
@@ -152,8 +152,10 @@ def _export(
 ) -> None:
     """Export a trained model to a deployment target, sidecar embedded; the
     artifact's outputs are checked against the model before it is kept."""
-    if target not in TARGETS:
-        raise typer.BadParameter(f"unknown target {target!r}; available: {', '.join(TARGETS)}")
+    try:        # before the weights, which may download
+        target = resolve_target(target)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     path = resolve_weights(weights)
     predictor = Predictor.from_checkpoint(path, device="cpu")
     try:

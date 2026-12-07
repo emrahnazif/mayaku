@@ -142,6 +142,8 @@ See [Evaluation](/docs/deployment/evaluation.md) for every metric key.
 mayaku export onnx runs/mayaku-n-det/train/best.pt --output model.onnx
 ```
 
+For the fastest format on your machine, use `mayaku export auto` instead (see [Export](/docs/deployment/export.md)).
+
 The exported file runs through the same `from_pretrained` and `mayaku predict`:
 
 ```bash

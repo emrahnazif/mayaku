@@ -181,9 +181,9 @@ An exported file was modified after export so that its input size no longer matc
 
 ## Export
 
-### `unknown target 'X'; available: onnx, coreml, openvino, tensorrt`
+### `unknown export target 'X'; available: auto, onnx, coreml, openvino, tensorrt`
 
-Use one of the four target names.
+Use `auto` or one of the four target names.
 
 ### `onnx exports fp32, int8, not fp16` (and similar)
 

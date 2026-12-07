@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `mayaku export auto` (and `predictor.export("auto")`) picks the fastest format for the machine:
+  TensorRT int8 with an NVIDIA GPU, Core ML fp16 on a Mac, OpenVINO int8 on another x86-64 CPU,
+  ONNX fp32 elsewhere.
 - **Changed default:** TensorRT and OpenVINO exports are now int8 (they were fp16 and fp32). A model
   not trained for int8 still exports as before, with a message. Pass `--precision fp16` or
   `--precision fp32` for the old result.

@@ -90,7 +90,7 @@ Both have the same interface. See [Prediction](/docs/deployment/prediction.md).
 | Member | Meaning |
 |---|---|
 | `Predictor.from_checkpoint(path, device="auto")` | Load from a checkpoint file. A name is not downloaded here; use `from_pretrained` for that. |
-| `export(target="onnx", output=None, precision=None) -> Path` | Write an exported file. See [Export](/docs/deployment/export.md#from-python). |
+| `export(target="onnx", output=None, precision=None) -> Path` | Write an exported file. `target="auto"` picks the fastest for this machine. See [Export](/docs/deployment/export.md#from-python). |
 | `model` | The underlying `torch.nn.Module`, in its deployment form. |
 | `device` | The `torch.device` it runs on. |
 
