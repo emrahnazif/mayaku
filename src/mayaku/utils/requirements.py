@@ -30,7 +30,7 @@ __all__ = ["autoinstall_enabled", "install", "pip_spec", "require"]
 
 #: import name -> the oldest version mayaku runs with
 _MIN = {"onnxruntime": "1.17", "openvino": "2024.3", "coremltools": "8.0",
-        "tensorrt": "10.0", "modelopt": "0.44"}
+        "tensorrt": "10.0", "modelopt": "0.44", "pixelflow": "0.11"}
 
 
 def autoinstall_enabled() -> bool:

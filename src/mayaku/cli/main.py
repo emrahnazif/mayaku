@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import cv2
 import pydantic
 import typer
 
@@ -30,6 +31,16 @@ from mayaku.engine.evaluation import rle
 from mayaku.inference import Detections, Predictor, from_pretrained
 from mayaku.inference.decode import Classification
 from mayaku.inference.export import TARGETS, resolve_target
+from mayaku.inference.render import (
+    is_image_path,
+    is_video_path,
+    list_images,
+    open_video,
+    read_frames,
+    render_image,
+    render_video,
+)
+from mayaku.inference.runner import Runner
 from mayaku.model import obb
 from mayaku.utils.download import (
     DEFAULT_MANIFEST_URL,
@@ -117,28 +128,78 @@ def _eval(
 @app.command("predict")
 def _predict(
     weights: str = typer.Argument(..., help=_WEIGHTS_HELP),
-    image: Path = typer.Argument(..., exists=True, dir_okay=False),
+    image: Path = typer.Argument(..., exists=True, help="An image file, a folder of images, or a video file."),
     conf: float | None = typer.Option(
         None, "--conf", help="Score threshold; default the model's prediction setting (0.4 unless "
              "it records its own)."),
-    output: Path | None = typer.Option(None, "--output", help="Write the JSON here."),
+    output: Path | None = typer.Option(
+        None, "--output",
+        help="Output path: .json for predictions, or an image / video / folder to render with PixelFlow."),
     device: str = typer.Option("auto", "--device", help="cuda, mps or cpu; default auto."),
 ) -> None:
-    """Detect objects in one image (or classify it) and print (or write)
-    the result as JSON."""
+    """Detect objects in an image, folder or video (or classify images) and
+    print JSON, write JSON, or render visual output via PixelFlow."""
+    # every argument check comes before the model loads
+    visual = None if output is None or output.suffix.lower() == ".json" else output
+    is_dir = image.is_dir()
+    is_video = not is_dir and is_video_path(image)
+    files = list_images(image) if is_dir else [image]
+    if not files:
+        raise typer.BadParameter(f"no images found in {image}")
+    if visual is not None:
+        if is_dir and (is_image_path(visual) or is_video_path(visual)):
+            raise typer.BadParameter("for an input directory, --output must be a .json file or an output directory")
+        if is_video and not is_video_path(visual):
+            raise typer.BadParameter("for a video input, --output must be a .json file or a video file (e.g. out.mp4)")
+        into_dir = is_dir or visual.is_dir() or visual.suffix == ""
+        if not (is_video or into_dir or is_image_path(visual)):
+            raise typer.BadParameter("for a single image, --output must be a .json file, an image path, or a directory")
+
     runner = from_pretrained(weights, device=device)
-    dets = runner(image, conf)
-    names = runner.class_names
-    if isinstance(dets, Classification):
-        payload = {"image": str(image), "classes": [
-            {"class_id": c, "class": names[c], "score": round(p, 4)} for c, p in dets.top(5)]}
-    else:
-        payload = {"image": str(image), "detections": _to_json(dets, names)}
+    try:
+        if visual is None:
+            payload: Any
+            if is_video:
+                payload = _predict_video(runner, image, conf)
+            else:
+                items = [{"image": str(p), **_to_payload(runner(p, conf), runner.class_names)}
+                         for p in files]
+                payload = items if is_dir else items[0]
+            _emit_json(payload, output)
+        elif is_video:
+            typer.echo(f"{render_video(runner, image, visual, conf)} frames -> {visual}")
+        else:
+            for p in files:
+                dest = visual / p.name if into_dir else visual
+                render_image(runner, p, dest, conf)
+            typer.echo(f"{len(files)} images -> {visual}" if is_dir else str(dest))
+    except (FileNotFoundError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+def _emit_json(payload: Any, output: Path | None) -> None:
     text = json.dumps(payload, indent=2)
     if output is None:
         typer.echo(text)
     else:
-        output.write_text(text)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(text, encoding="utf-8")
+
+
+def _to_payload(result: Detections | Classification, names: list[str]) -> dict[str, Any]:
+    if isinstance(result, Classification):
+        return {"classes": [
+            {"class_id": c, "class": names[c], "score": round(p, 4)} for c, p in result.top(5)]}
+    return {"detections": _to_json(result, names)}
+
+
+def _predict_video(runner: Runner, path: Path, conf: float | None) -> dict[str, Any]:
+    names = runner.class_names
+    with open_video(path) as cap:
+        fps = round(float(cap.get(cv2.CAP_PROP_FPS) or 0.0), 3)
+        frames = [{"frame": i, **_to_payload(runner(frame, conf), names)}
+                  for i, frame in enumerate(read_frames(cap))]
+    return {"video": str(path), "fps": fps, "frames": frames}
 
 
 @app.command("export")

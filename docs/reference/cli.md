@@ -11,7 +11,7 @@ The `mayaku` command has six subcommands. `python -m mayaku.cli` is the same pro
 ```text
 mayaku train    [CONFIG] --images DIR [options]     train a model
 mayaku eval     WEIGHTS --images DIR [options]      score a model on a labeled split
-mayaku predict  WEIGHTS IMAGE [options]             run a model on one image, print JSON
+mayaku predict  WEIGHTS SOURCE [options]            run a model on an image, folder or video
 mayaku export   TARGET WEIGHTS [options]            write a deployment file
 mayaku tune-predict WEIGHTS --annotations F --images DIR   choose the prediction threshold
 mayaku download [NAME] [options]                    fetch hosted pretrained models
@@ -83,18 +83,18 @@ mayaku eval WEIGHTS [--annotations A] --images I [--output DIR] [--device D]
 
 ## mayaku predict
 
-Run a model on one image and print the result as JSON. See [Prediction](/docs/deployment/prediction.md#command-line) for the format.
+Run a model on an image, a folder of images, or a video file. Prints JSON by default, writes JSON when `--output` ends in `.json`, or renders annotated images/video via [PixelFlow](https://emrah.fr/pixelflow/) (installed on first visual use). See [Prediction](/docs/deployment/prediction.md#command-line).
 
 ```bash
-mayaku predict WEIGHTS IMAGE [--conf C] [--output FILE] [--device D]
+mayaku predict WEIGHTS SOURCE [--conf C] [--output PATH] [--device D]
 ```
 
 | Argument / option | Meaning |
 |---|---|
 | `WEIGHTS` | Checkpoint, hosted model name or exported file. |
-| `IMAGE` | Image file. |
+| `SOURCE` | An image file, a directory of images, or a video file. |
 | `--conf C` | Score threshold. Default: the model's prediction threshold, chosen on its validation split at the end of training, else `0.4` (see [Prediction](/docs/deployment/prediction.md#the-score-threshold)). |
-| `--output FILE` | Write the JSON to a file instead of printing it. |
+| `--output PATH` | `.json` path to save JSON predictions, or an image, video or directory path to save visual output rendered with PixelFlow. |
 | `--device D` | `auto` (default), `cuda`, `mps` or `cpu`. |
 
 ## mayaku export

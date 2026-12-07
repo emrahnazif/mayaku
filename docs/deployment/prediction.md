@@ -159,10 +159,12 @@ while True:
 ## Command line
 
 ```bash
-mayaku predict WEIGHTS IMAGE [--conf C] [--output FILE] [--device D]
+mayaku predict WEIGHTS SOURCE [--conf C] [--output PATH] [--device D]
 ```
 
-It prints JSON, or writes it to `--output`:
+`SOURCE` can be an image file, a directory of images, or a video file (`.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`).
+
+Without `--output` (or with `--output results.json`), it outputs JSON:
 
 ```json
 {
@@ -178,8 +180,35 @@ It prints JSON, or writes it to `--output`:
 - Keypoint models add `keypoints`, a list of `[x, y, visibility_probability]`.
 - Oriented-box models add `rbox_xywhr` (`[cx, cy, w, h, theta_radians]`) and `corners`, the four corner points.
 - Classifiers print `"classes"` (the top five) instead of `"detections"`.
+- A directory of images outputs a JSON list of image objects; a video outputs `{"video": ..., "fps": ..., "frames": [...]}`.
 
-`mayaku predict` reads one image per call. For many images, use the Python API with `predictor.batch`.
+### Visual output with PixelFlow
+
+When `--output` is an image file, a video file or a directory, Mayaku renders masks, boxes and class labels onto the frames using [PixelFlow](https://emrah.fr/pixelflow/), installing `pixelflow` automatically the first time visual output is requested:
+
+```bash
+mayaku predict mayaku-m-seg-street crossing.jpg --output out.jpg
+mayaku predict mayaku-m-seg-street frames/ --output annotated_frames/
+mayaku predict mayaku-m-seg-street dashcam.mp4 --output annotated.mp4
+```
+
+In Python, convert `Detections` with `pixelflow.from_mayaku` to draw masks, boxes, labels, zones or privacy blurs directly:
+
+```python
+import cv2
+import pixelflow as pf
+from mayaku import from_pretrained
+
+predictor = from_pretrained("mayaku-m-seg-street")
+frame = cv2.imread("crossing.jpg")
+det = predictor(frame)
+
+shown = pf.from_mayaku(det, labels=predictor.class_names)
+frame = pf.annotators.mask(frame, shown)
+frame = pf.annotators.box(frame, shown)
+frame = pf.annotators.label(frame, shown)
+cv2.imwrite("out.jpg", frame)
+```
 
 ## Preprocessing
 

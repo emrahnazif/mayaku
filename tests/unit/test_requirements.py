@@ -76,3 +76,4 @@ def test_versions_compare_numerically(monkeypatch) -> None:
     assert not req._satisfied("onnxruntime")             # 1.9 < 1.17, not "1.9" > "1.17"
     monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(__version__="1.23.2"))
     assert req._satisfied("onnxruntime")
+    assert req.pip_spec("pixelflow") == "pixelflow>=0.11"
