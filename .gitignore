@@ -77,3 +77,6 @@ images/
 
 # browser Spaces: ONNX models and their decode settings, made by tools/hf_upload.py
 hf/spaces/*/models/
+
+# local latency notes
+/latency-v4.md
