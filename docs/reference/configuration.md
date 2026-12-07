@@ -79,7 +79,7 @@ Which network: the task, the size, and the heads.
 | Field | Default | Values | Meaning |
 |---|---|---|---|
 | `model.task` | `detect` | `detect`, `classify` | `classify` builds an image classifier on the backbone (see [Classification](/docs/more-tasks/classification.md)). Every detection-family task, including segmentation, keypoints and oriented boxes, is `detect`. |
-| `model.tier` | `n` | `n`, `s`, `m`, `l` | Model size. See [Models](/docs/data-and-training/models.md#sizes). Must match the warm-start weights. |
+| `model.tier` | `n` | `pico`, `tiny`, `micro`, `n`, `s`, `m`, `l` | Model size. See [Models](/docs/data-and-training/models.md#sizes) and [Microcontrollers](/docs/data-and-training/microcontrollers.md). Must match the warm-start weights. |
 | `model.num_classes` | `null` | integer > 0 | `null` takes it from the training data. Setting it to a different count than the data is an error. |
 | `model.seg` | `false` | bool | Adds the instance mask branch. See [Segmentation](/docs/more-tasks/segmentation.md). |
 | `model.keypoints` | `null` | mapping | Adds the keypoint branch. See below and [Keypoints](/docs/more-tasks/keypoints.md). |

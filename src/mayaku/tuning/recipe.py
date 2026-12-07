@@ -77,7 +77,7 @@ FINETUNE_FINAL_FRAC: Final = 0.2
 # Ultralytics' automatic optimizer choice uses; the rest keep the recipe's SGD.
 # Measured paired on small datasets: nano gains about half an AP from AdamW
 # (44 datasets), medium loses about as much (24); s and l are unmeasured.
-ADAMW_TIERS: Final = frozenset({"n"})
+ADAMW_TIERS: Final = frozenset({"pico", "tiny", "micro", "n"})
 ADAMW_LR: Final = 0.01
 
 # (upper exclusive image count, mosaic probability) for small datasets, carried

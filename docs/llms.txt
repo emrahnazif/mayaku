@@ -23,6 +23,7 @@ Key facts for answering questions about Mayaku:
 ## Data and training
 
 - [Datasets](/docs/data-and-training/datasets.md): The COCO JSON fields each task reads, the class-folder layout for classification, and the dataset health check.
+- [Microcontrollers](/docs/data-and-training/microcontrollers.md): Fine-tune pico, tiny and micro models for microcontrollers, AI cameras and low-power CPUs, with canvas ranges and int8 export notes.
 - [Models](/docs/data-and-training/models.md): The two kinds of hosted models, base models to fine-tune and ready-to-use models, their sizes, and how weights download.
 - [Training](/docs/data-and-training/training.md): Warm starts, settings, input size, auto-config, the run directory, resuming and multi-GPU training with mayaku.train.
 

@@ -52,7 +52,7 @@ Their classes, accuracy, speed and limitations are on the [Street models](/docs/
 
 ## Sizes
 
-All sizes share one architecture and differ in width and depth. Larger is more accurate and slower. Pretrained weights are hosted for nano and medium; small and large can be trained from scratch with `model.tier`.
+All sizes share the same five-operation architecture and differ in width, depth and level count. Standard tiers (`n`, `s`, `m`, `l`) use four levels (strides 8–64, canvas aligned to 64 px). For microcontrollers, AI camera sensors and low-power CPUs, Mayaku also provides three 16-aligned three-level tiers (`pico`, `tiny`, `micro`, canvas aligned to 32 px) — see [Microcontrollers and edge chips](/docs/data-and-training/microcontrollers.md).
 
 | Size | `model.tier` | Parameters | Compute at 640×640 | Pretrained |
 |---|---|---|---|---|

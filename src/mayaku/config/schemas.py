@@ -40,7 +40,7 @@ __all__ = [
     "TierName",
 ]
 
-TierName = Literal["n", "s", "m", "l"]
+TierName = Literal["pico", "tiny", "micro", "n", "s", "m", "l"]
 
 
 class _BaseModel(BaseModel):

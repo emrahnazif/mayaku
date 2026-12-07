@@ -4,6 +4,11 @@
 
 - Trainer now saves `last.pt` and resumable `state.pt` immediately after BN recalibration and
   before end-of-epoch evaluation so an evaluation crash or OOM never loses a completed epoch.
+- Added three microcontroller and edge-chip model tiers (`pico` 0.53M, `tiny` 0.93M, `micro` 1.98M
+  deploy parameters at 80 classes): 3-level detectors (strides 8/16/32, `align=32`) with 16-channel
+  SIMD alignment (`stem_mid=16`, `s4_depth=0`, `paths=2`) under the same five-operation deploy
+  contract, enabled AdamW auto-config for them, and documented their canvas ranges and measured
+  ESP32-S3 / COCO `person` results.
 - Int8 fusion and host-decode fixes for segmentation and keypoint models across all runtimes:
   - `AuxBranch` now sums `P5` into `P4` at stride 16 before upsampling into `P3` (`up2x` distributes
     exactly over addition), removing one `Resize` node, computing the `P4 + P5` add on a quarter of

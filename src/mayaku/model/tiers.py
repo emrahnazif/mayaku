@@ -72,11 +72,24 @@ class Tier:
         return self.strides[-1]
 
 
-# Widths are multiples of 32. Every tier adds a stride-64 level at stride 32's
-# widths, deepens stride 32 by two backbone bottlenecks plus a residual BasicBlock
-# in the stride-32 class tower, and widens the stride-32 / 64 heads. Canvases
-# divide by 64 (`Tier.align`).
+# Small-chip tiers (`pico`, `tiny`, `micro`) are 3-level (strides 8/16/32,
+# `align=32`) with 16-channel SIMD alignment (`stem_mid=16`, `s4_depth=0`,
+# `paths=2`) for microcontrollers, AI sensors and low-power edge CPUs.
+# Standard tiers (`n`, `s`, `m`, `l`) use 32-aligned widths and add a stride-64
+# level (`align=64`) with deeper stride-32 blocks and wider heads.
 TIERS = {
+    "pico": Tier(stem=16, stem_mid=16, s4_depth=0, width=(32, 64, 112), depth=(1, 2, 2),
+                 expansion=2, global_ctx=True, neck=(32, 48, 64), paths=2,
+                 head_width=(32, 32, 48), head_conv=1, reg_max=16,
+                 s32_blocks=0, s32_cls_block=False, aux_width=24),
+    "tiny": Tier(stem=16, stem_mid=16, s4_depth=0, width=(48, 80, 144), depth=(2, 2, 2),
+                 expansion=2, global_ctx=True, neck=(32, 64, 96), paths=2,
+                 head_width=(32, 48, 64), head_conv=1, reg_max=16,
+                 s32_blocks=0, s32_cls_block=False, aux_width=32),
+    "micro": Tier(stem=16, stem_mid=16, s4_depth=0, width=(64, 128, 192), depth=(2, 3, 2),
+                  expansion=2, global_ctx=True, neck=(48, 80, 128), paths=2,
+                  head_width=(48, 64, 80), head_conv=2, reg_max=16,
+                  s32_blocks=0, s32_cls_block=False, aux_width=32),
     "n": Tier(stem=32, stem_mid=16, s4_depth=2, width=(96, 192, 320, 320), depth=(3, 3, 2, 2),
               expansion=2, global_ctx=True, neck=(64, 128, 256, 256), paths=3,
               head_width=(64, 80, 128, 128), s32_blocks=2, s32_cls_block=True),
