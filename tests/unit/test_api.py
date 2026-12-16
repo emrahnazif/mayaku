@@ -93,6 +93,20 @@ def test_warm_start_takes_the_architecture_from_the_checkpoint(run, data, tmp_pa
 
 
 @pytest.mark.slow
+def test_warm_start_keeps_the_classifier_only_for_the_same_classes(run, data, tmp_path) -> None:
+    ckpt = torch.load(run["final_weights"], weights_only=False)
+    ckpt["mayaku"]["class_names"] = ["x0", "x1", "x2", "x3"]   # same count, other classes
+    other = tmp_path / "other.pt"
+    torch.save(ckpt, other)
+    for weights, fresh in ((run["final_weights"], False), (other, True)):
+        lines: list[str] = []
+        mayaku.train(**{**data, "val_annotations": None, "val_images": None}, weights=weights,
+                     output_dir=tmp_path / weights.stem, size_budget=96, num_epochs=1,
+                     overrides=FAST, device="cpu", log=lines.append)
+        assert any("classifier re-initialised" in x for x in lines) is fresh, weights
+
+
+@pytest.mark.slow
 def test_cli(run, data, tmp_path, monkeypatch) -> None:
     cli, weights = CliRunner(), str(run["final_weights"])
     image = str(data["val_images"] / "000.jpg")

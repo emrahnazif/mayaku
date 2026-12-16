@@ -180,6 +180,13 @@ def load_pretrained(model, state):
                  reinit_classes=True)
 
 
+def fresh_classifier(model, state):
+    """`state` with the classifier replaced by `model`'s own initialisation, for a
+    warm start whose classes are not the checkpoint's even when their count is."""
+    own = model.state_dict()
+    return {k: own[k] if k.startswith(CLASS_KEY) and k in own else v for k, v in state.items()}
+
+
 def load_weights(model, state, strict_aux=False):
     """Load a checkpoint of this model across the auxiliary-branch boundary:
     a detector trained with masks / keypoints loads into a plain detector and

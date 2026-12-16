@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: fine-tuning from weights trained on other classes no longer keeps their classifier just
+  because the number of classes matches. The classifier carries over only when the class names
+  are the same; otherwise it starts fresh, as it already did for a different class count.
 - Standalone zero-dependency post-processing decoders for detection and instance segmentation in
   C++17 (`deploy/cpp/mayaku_decode.h`), Swift (`deploy/swift/MayakuDecode.swift`) and TypeScript
   (`deploy/web/mayaku_decode.ts`), bundled inside the wheel under `mayaku/deploy/` and

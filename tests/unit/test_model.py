@@ -22,6 +22,7 @@ from mayaku.model import (
 from mayaku.model.aux import MASK_CH
 from mayaku.model.blocks import SPPFAdd, as_canvas, conv_bn_pairs, rescale_to_init
 from mayaku.model.contract import DEPLOY_OPS, QDQ_OPS, count, export_onnx, randomize_bn
+from mayaku.model.detector import fresh_classifier
 from mayaku.model.quant import QuantConv2d, ResidualQuant, qdq_export
 
 onnx = pytest.importorskip("onnx")
@@ -211,6 +212,14 @@ def test_load_pretrained_reinitialises_only_the_classifier() -> None:
     assert torch.equal(target.head.box[0].weight, base.head.box[0].weight)
     with pytest.raises(AssertionError, match="does not fit"):
         load_pretrained(Detector(dataclasses.replace(TINY, neck=(16, 16, 32)), 3), base.state_dict())
+
+
+def test_fresh_classifier_keeps_everything_but_the_classifier() -> None:
+    base, target = Detector(TINY, 3), Detector(TINY, 3)       # same class count, other classes
+    init = {k: v.clone() for k, v in target.state_dict().items()}
+    load_pretrained(target, fresh_classifier(target, base.state_dict()))
+    assert torch.equal(target.head.cls[0].weight, init["head.cls.0.weight"])
+    assert torch.equal(target.head.box[0].weight, base.head.box[0].weight)
 
 
 def test_global_context_starts_as_the_plain_pyramid_and_sees_the_whole_map() -> None:
