@@ -23,7 +23,7 @@ Mayaku trains quantization-aware by default, defaults to an **896 px** input bud
 pip install mayaku
 ```
 
-That is all. Pure PyTorch—trains on NVIDIA GPUs (CUDA), Apple Silicon (MPS) or CPU out of the box. Deployment runtimes (`onnxruntime`, `openvino`, `coremltools`, `tensorrt`) install automatically the first time you export to or load their format, matched to your machine without replacing your `torch` install.
+That is all. Pure PyTorch—trains on NVIDIA GPUs (CUDA), Apple Silicon (MPS) or CPU out of the box. Deployment runtimes (`onnxruntime`, `openvino`, `coremltools`, `tensorrt`) and visual rendering ([PixelFlow](https://emrah.fr/pixelflow/)) install automatically the first time you use them, matched to your machine without replacing your `torch` install.
 
 ---
 
@@ -40,6 +40,13 @@ predictor = from_pretrained("mayaku4-street-m-det")   # downloads on first use
 det = predictor("crossing.jpg")
 for box, score, label in zip(det.boxes, det.scores, det.labels):
     print(predictor.class_names[label], round(float(score), 2), box.tolist())
+```
+
+Or run on an image, a folder of images, or a video from the command line (renders masks, boxes and labels via [PixelFlow](https://emrah.fr/pixelflow/) when `--output` is an image, video or folder; outputs JSON otherwise):
+
+```bash
+mayaku predict mayaku4-street-m-seg crossing.jpg --output out.jpg
+mayaku predict mayaku4-street-m-seg dashcam.mp4  --output annotated.mp4
 ```
 
 ### 2. Fine-tune a base model on your own data
@@ -74,7 +81,7 @@ mayaku train --weights mayaku4-base-n-det \
   --annotations data/train/_annotations.coco.json --images data/train \
   --val-annotations data/valid/_annotations.coco.json --val-images data/valid
 
-mayaku predict runs/mayaku4-base-n-det/train/best.pt photo.jpg
+mayaku predict runs/mayaku4-base-n-det/train/best.pt photo.jpg --output pred.jpg
 mayaku export auto runs/mayaku4-base-n-det/train/best.pt
 ```
 
@@ -167,15 +174,46 @@ That single hardware constraint unlocks everything else:
 - **100% INT8 convolution coverage across runtimes:** Because every weighted layer is a dense `1×1` or `3×3` convolution with `ReLU` and tied per-tensor observers, TensorRT, OpenVINO, ONNX Runtime and MCU compilers quantize the entire network cleanly without mixed-precision graph splits.
 - **100% Apple Neural Engine residency at 896–960 px:** Core ML exports execute completely on the Neural Engine (both FP16 and INT8 on M4 / A17 Pro+) with zero mid-graph CPU/GPU fallbacks (`8.98 ms` E2E at `768 px` and `11.69 ms` E2E at `896 px` in Core ML INT8 on M1 Max).
 - **Compact browser & edge binaries:** INT8 ONNX exports store true `int8` weights and `int32` biases—**4× smaller** on disk (e.g. `5.8 MB` instead of `21.5 MB`) and faster in `onnxruntime-web`.
-- **Simple, zero-Python edge post-processing:** The exported graph outputs clean per-stride class and DFL box feature maps (plus dynamic mask maps for `-seg`) alongside embedded JSON metadata, making standalone C/C++, Swift, Rust, or TypeScript/WebGPU post-processing ~250 lines of dependency-free code.
+- **Shipped zero-Python edge decoders (`deploy/`):** Because the graph has no custom plugins or in-graph NMS ops, Mayaku ships standalone, zero-dependency C++17, Swift and TypeScript decoders (below) for both detection and instance segmentation.
 
 | Target | Command | Default precision | Primary hardware |
 |---|---|---|---|
 | **Auto** | `mayaku export auto best.pt` | Best for host | Picks TensorRT INT8, Core ML FP16, OpenVINO INT8, or ONNX FP32 |
-| **TensorRT** | `mayaku export tensorrt best.pt` | `int8` *(also `fp16`, `fp32`)* | NVIDIA GPUs (Jetson to datacenter; persistent timing cache) |
+| **TensorRT** | `mayaku export tensorrt best.pt` | `int8` *(also `fp16`, `fp32`)* | NVIDIA GPUs (Jetson to datacenter; persistent timing cache; `--raw-engine` for `trtexec` / DeepStream) |
 | **OpenVINO** | `mayaku export openvino best.pt` | `int8` *(also `fp32`, `fp16`)* | Intel & AMD x86-64 CPUs, Intel iGPUs & NPUs |
 | **Core ML** | `mayaku export coreml best.pt` | `fp16` *(also `int8`, `fp32`)* | Apple Silicon Macs, iPhone & iPad Neural Engine |
 | **ONNX** | `mayaku export onnx best.pt` | `fp32` *(also `int8`)* | ONNX Runtime (CPU, CUDA, WebAssembly / WebGPU, MCU toolchains) |
+
+### Deploy without Python (`deploy/`)
+
+Production edge apps, iOS apps, and browser apps don't carry Python or PyTorch. Mayaku ships three single-file, zero-dependency reference decoders—parity-tested in CI against `mayaku.inference.decode` for both box detection (`-det`) and 233-parameter dynamic instance masks (`-seg`):
+
+| Language | File | Runtimes & targets |
+|---|---|---|
+| **C++17** | [`deploy/cpp/mayaku_decode.h`](deploy/cpp/mayaku_decode.h) | TensorRT, OpenVINO C++, ONNX Runtime C++, ESP-DL / MCU INT8 runtimes |
+| **Swift** | [`deploy/swift/MayakuDecode.swift`](deploy/swift/MayakuDecode.swift) | Core ML (`.mlpackage`) on iOS and macOS (`MayakuConfig.fromCoreMLModel`) |
+| **TypeScript** | [`deploy/web/mayaku_decode.ts`](deploy/web/mayaku_decode.ts) | Browser `onnxruntime-web` (WASM / WebGPU) and Node.js |
+
+Each file handles letterbox preprocessing, embedded sidecar JSON parsing, DFL box decoding, class-aware NMS, and cropped bilinear mask assembly:
+
+```cpp
+#include "mayaku_decode.h"
+
+std::string sidecar_json;
+auto engine_bytes = mayaku::read_tensorrt_engine("model.engine", &sidecar_json);
+mayaku::Config cfg = mayaku::parse_sidecar_json(sidecar_json);
+
+std::vector<float> input_nchw(3 * cfg.canvas_h * cfg.canvas_w);
+mayaku::letterbox_planar_rgb(bgr_data, orig_h, orig_w, cfg.canvas_h, cfg.canvas_w, input_nchw.data());
+// Run `input_nchw` on TensorRT / OpenVINO / ONNX Runtime -> `output_ptrs`
+auto detections = mayaku::decode_outputs(output_ptrs, cfg, orig_h, orig_w);
+```
+
+For `trtexec`, NVIDIA DeepStream, or Triton Inference Server, pass `--raw-engine` to write a bare `.engine` binary with a `<stem>.json` sidecar next to it (`from_pretrained("model.engine")` and `mayaku::read_tensorrt_engine` read both formats automatically):
+
+```bash
+mayaku export tensorrt best.pt --raw-engine --output model.engine
+```
 
 ---
 
@@ -193,10 +231,10 @@ On Mayaku v3 (`mayaku-n`, 5.2M, 800 px), the 5-operation high-resolution recipe 
 
 Full documentation lives at **[emrah.fr/mayaku](https://emrah.fr/mayaku/)**.
 
-Every `pip install mayaku` also bundles the exact version-matched markdown documentation and an `llms.txt` index inside the Python package itself, so coding agents (Claude Code, Cursor, Antigravity, Copilot) can read complete offline documentation with zero version drift:
+Every `pip install mayaku` also bundles the exact version-matched markdown documentation (`llms.txt` included) and the standalone C++/Swift/TypeScript decoders inside the Python package itself, so coding agents (Claude Code, Cursor, Antigravity, Copilot) can read them offline with zero version drift:
 
 ```bash
-python -c "import mayaku, os; print(os.path.dirname(mayaku.__file__) + '/docs')"
+python -c "import mayaku, os; p = os.path.dirname(mayaku.__file__); print(p + '/docs\n' + p + '/deploy')"
 ```
 
 ---
