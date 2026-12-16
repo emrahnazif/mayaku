@@ -21,13 +21,14 @@ node, as TensorRT 10's fp16 flag does.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
 
+from mayaku.inference.decode import box_candidates
 from mayaku.inference.export.metadata import embed_sidecar, strip_tensorrt_header
 from mayaku.inference.export.onnx import onnx_graph
 from mayaku.inference.preprocess import Canvases, planar_tensor
@@ -157,7 +158,9 @@ class Session:
         for n, t in self._out.items():
             self._ctx.set_tensor_address(n, t.data_ptr())
         self.outputs = outputs
-        self._graph: torch.cuda.CUDAGraph | None = None
+        # the recorded graphs: None for the maps, a decode key for its candidates
+        self._graphs: dict[tuple[int, int, int, bool] | None, torch.cuda.CUDAGraph] = {}
+        self._rows: dict[tuple[int, int, int, bool], torch.Tensor] = {}   # pinned, per decode key
 
     def canvases(self, n: int) -> Canvases | None:
         """The pinned upload buffer, once the last upload has left it; the
@@ -168,19 +171,41 @@ class Session:
         return self._host.numpy()[:n]
 
     def __call__(self, x: Canvases) -> list[torch.Tensor]:
-        # no sync after the upload: work on the maps is ordered after the
-        # engine on this stream
+        self._upload(x)
+        self._replay(None, self._run)
+        return [self._out[n] for n in self.outputs]
+
+    def candidates(self, x: Canvases, nc: int, reg_max: int, k: int,
+                   multi_label: bool) -> torch.Tensor:
+        """The (batch, k, 6) `box_candidates` of `x`, in pinned host memory
+        that the next call overwrites: the input conversion, the engine, the
+        candidate selection and the copy back run as one CUDA graph, so the
+        host waits once and receives k rows per image instead of the maps."""
+        self._upload(x)
+        key = (nc, reg_max, k, multi_label)
+        maps = [self._out[n] for n in self.outputs]
+        if key not in self._rows:
+            self._run()             # the rows' shape, from one eager pass
+            shape = box_candidates(maps, nc, reg_max, k, multi_label).shape
+            self._rows[key] = torch.empty(shape).pin_memory()
+        rows = self._rows[key]
+
+        def work() -> None:
+            self._run()
+            rows.copy_(box_candidates(maps, nc, reg_max, k, multi_label), non_blocking=True)
+        self._replay(key, work)
+        torch.cuda.current_stream(self._device).synchronize()
+        return rows
+
+    def _upload(self, x: Canvases) -> None:
+        """Send `x` to the GPU. No sync after it: work on the maps is ordered
+        after it on this stream."""
         if x.ctypes.data != self._host.data_ptr():
             self._wait()
             self._host.numpy()[:len(x)] = x
         self._pixels.copy_(self._host, non_blocking=True)
         self._uploaded.record(torch.cuda.current_stream(self._device))
         self._pending = True
-        if self._graph is None:
-            self._graph = self._capture()
-        else:
-            self._graph.replay()
-        return [self._out[n] for n in self.outputs]
 
     def _wait(self) -> None:
         """Until the last upload has left the pinned buffer."""
@@ -192,14 +217,17 @@ class Session:
         planar_tensor(self._pixels, out=self._input)
         self._ctx.execute_async_v3(torch.cuda.current_stream(self._device).cuda_stream)
 
-    def _capture(self) -> torch.cuda.CUDAGraph:
-        """Run once (TensorRT's lazy setup cannot be captured), then record the
-        input conversion and the engine as one CUDA graph that later calls
-        replay: one launch instead of one per layer, which at small sizes is
-        what bounds the latency."""
-        self._run()
-        torch.cuda.current_stream(self._device).synchronize()
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.device(self._device), torch.cuda.graph(graph):
-            self._run()
-        return graph
+    def _replay(self, key: tuple[int, int, int, bool] | None, work: Callable[[], None]) -> None:
+        """Run `work` (the input conversion and the engine, and what follows
+        them) as the CUDA graph recorded for `key`: one launch instead of one
+        per layer, which at small sizes is what bounds the latency. The first
+        time it runs once eagerly (TensorRT's lazy setup cannot be captured)
+        and is recorded."""
+        if key not in self._graphs:
+            work()
+            torch.cuda.current_stream(self._device).synchronize()
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.device(self._device), torch.cuda.graph(graph):
+                work()
+            self._graphs[key] = graph
+        self._graphs[key].replay()

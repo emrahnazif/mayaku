@@ -47,6 +47,11 @@ class Decode:
     topk: int = 1000
     multi_label: bool = True
 
+    @property
+    def floor(self):
+        """`conf` as a logit: a score is kept when its logit is above it."""
+        return math.log(self.conf / (1 - self.conf))
+
     @classmethod
     def from_sidecar(cls, block):
         """From a sidecar's "decode" or "predict" block (the former also
@@ -154,7 +159,7 @@ def postprocess(preds, nc, reg_max, d=DEPLOY, ang=None):
     cls, dist, shapes = flatten_head(preds[:2 * len(STRIDES)], nc, reg_max, contiguous=ang is not None)
     points, stride = anchor_grid(shapes, STRIDES, device=cls.device, dtype=cls.dtype)
     rboxes = None if ang is None else obblib.decode_head(ang, dist, points, stride, reg_max)
-    floor = math.log(d.conf / (1 - d.conf))
+    floor = d.floor
     out, idxs = [], []
     for b, logits in enumerate(cls):
         # the survivors' indices once: each boolean-mask index syncs the host
@@ -179,6 +184,45 @@ def postprocess(preds, nc, reg_max, d=DEPLOY, ang=None):
             out.append(torch.cat((box[keep], score[keep, None], lab[keep, None].float()), 1))
         idxs.append(anchor[keep])
     return out, idxs, points, stride
+
+
+def box_candidates(preds, nc, reg_max, k, multi_label):
+    """A detection head's maps -> (B, k, 6) [x1, y1, x2, y2, logit, class] in
+    canvas pixels: each image's k best (anchor, class) pairs, or with
+    `multi_label` False its k best anchors with their best class, before any
+    score threshold. Fixed shapes and no host sync, so a CUDA graph can record
+    it (`mayaku.inference.export.tensorrt.Session.candidates`); thresholding
+    the rows afterwards keeps what `postprocess` keeps, the top k of those
+    above it. On the CPU with many classes the top-k over every pair costs
+    more than `postprocess`'s threshold-first selection."""
+    cls, dist, shapes = flatten_head(preds[:2 * len(STRIDES)], nc, reg_max, contiguous=False)
+    points, stride = anchor_grid(shapes, STRIDES, device=cls.device, dtype=cls.dtype)
+    if multi_label:
+        top, idx = cls.flatten(1).topk(min(k, cls[0].numel()))
+        anchor, lab = idx // nc, idx % nc
+    else:
+        best, labs = cls.max(2)
+        top, anchor = best.topk(min(k, best.shape[1]))
+        lab = labs.gather(1, anchor)
+    rows = dist.gather(1, anchor[..., None].expand(-1, -1, dist.shape[2]))
+    box = decode_boxes(rows, points[anchor], stride[anchor], reg_max)
+    return torch.cat((box, top[..., None], lab[..., None].to(box.dtype)), 2)
+
+
+def detections_from_candidates(candidates, metas, d):
+    """`box_candidates` rows -> one `Detections` per image: the score
+    threshold, class-wise NMS and `max_det` of `d`, mapped back to each
+    image's pixels. The rows are few, so this runs where they are, on the
+    CPU after a `Session.candidates`."""
+    out = []
+    for c, meta in zip(candidates, metas, strict=True):
+        c = c[:int((c[:, 4] > d.floor).sum())]       # the rows come sorted by score
+        labels = c[:, 5].long()
+        keep = batched_nms(c[:, :4], c[:, 4], labels, d.iou)[:d.max_det]
+        c = c[keep]
+        out.append(Detections(unletterbox(c[:, :4], meta["ratio"], meta["pad"], meta["shape"]),
+                              c[:, 4].sigmoid(), labels[keep]))
+    return out
 
 
 @torch.no_grad()
@@ -273,11 +317,16 @@ def decode_sidecar(preds, metas, sidecar, conf=None, encode_mask=None,
         from mayaku.model.classify import logits
 
         return [Classification(p) for p in logits(preds).softmax(1).cpu()]
-    dec = sidecar["decode"]
-    d = predict_decode(sidecar) if mode == "predict" else Decode.from_sidecar(dec)
-    if conf is not None:
-        d = dataclasses.replace(d, conf=conf)
     kp = sidecar["keypoints"]
-    return decode(preds, metas, len(sidecar["class_names"]), dec["reg_max"],
-                  seg=sidecar["mask"] is not None, kpt=kp["num"] if kp else 0, d=d,
+    return decode(preds, metas, len(sidecar["class_names"]), sidecar["decode"]["reg_max"],
+                  seg=sidecar["mask"] is not None, kpt=kp["num"] if kp else 0,
+                  d=sidecar_decode(sidecar, mode, conf),
                   encode_mask=encode_mask, obb=bool(sidecar.get("obb")))
+
+
+def sidecar_decode(sidecar, mode, conf) -> Decode:
+    """The `Decode` of a model's sidecar for `mode`: its "decode" block for
+    "eval", its "predict" block (`predict_decode`) for "predict"; `conf`
+    replaces the score threshold."""
+    d = predict_decode(sidecar) if mode == "predict" else Decode.from_sidecar(sidecar["decode"])
+    return d if conf is None else dataclasses.replace(d, conf=conf)

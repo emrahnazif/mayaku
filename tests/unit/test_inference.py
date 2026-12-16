@@ -283,6 +283,35 @@ def test_every_target_exports_and_runs(run, predictor, tmp_path, target, precisi
         assert not all(torch.equal(f, o) for f, o in zip(first, other, strict=True))
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("precision", ["fp16", "int8"])
+def test_tensorrt_box_candidates_decode_as_the_maps_do(run, tmp_path, precision) -> None:
+    """A box-only TensorRT artifact selects its box candidates inside the CUDA
+    graph (`Session.candidates`); it gives the detections the map decode gives."""
+    _runtime("tensorrt")
+    from mayaku.inference.runner import Runner
+    from mayaku.model import load_weights
+    from mayaku.utils.checkpoint import read_deploy_checkpoint
+
+    sidecar, cfg, state = read_deploy_checkpoint(run[1])
+    cfg = cfg.model_copy(update={"model": cfg.model.model_copy(update={"seg": False,
+                                                                        "keypoints": None})})
+    model = cfg.model.build(tuple(sidecar["canvas_hw"]))
+    load_weights(model, state)
+    save_checkpoint(model, tmp_path / "boxes.pt", build_sidecar(cfg, sidecar["class_names"], model))
+    path = Predictor.from_checkpoint(tmp_path / "boxes.pt", "cpu").export(
+        "tensorrt", tmp_path / "boxes.engine", precision)
+    a = ArtifactPredictor(path, "cuda")
+    x, metas = letterbox_batch(run[2], a.canvas)
+    for mode in ("predict", "eval"):
+        want = Runner._decode(a, x, metas, None, None, mode)
+        got = a._decode(x, metas, None, None, mode)
+        for g, w in zip(got, want, strict=True):
+            assert torch.equal(g.labels, w.labels)
+            assert torch.allclose(g.boxes, w.boxes, atol=1e-3)
+            assert torch.allclose(g.scores, w.scores, atol=1e-5)
+
+
 def test_int8_onnx_stores_int8_and_runs_as_int8(predictor, onnx_path, tmp_path) -> None:
     """Weights stored as int8 (a quarter of the fp32 file) in the form ONNX
     Runtime fuses into int8 convolutions, not float convs between extra

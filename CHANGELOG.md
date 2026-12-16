@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- TensorRT box detectors pick their candidate boxes on the GPU inside the same CUDA graph as the
+  engine, and only those rows come back to the host for the score threshold and NMS, instead of
+  the decode launching its steps one by one over the whole maps. Same detections; one image on an
+  RTX 3090 (nano fine-tune at 800×800, TensorRT 10.9) takes 2.13 → 1.94 ms (fp16) and
+  2.03 → 1.80 ms (int8). Mask, keypoint and oriented-box models decode as before.
+
 - TensorRT exports keep the layer timings they measure (per GPU and TensorRT version, under
   `~/.cache/mayaku/tensorrt`, or `$MAYAKU_CACHE_DIR/tensorrt`), so building again is fast: nano at 800×800 on an RTX 3090
   (TensorRT 10.9), a rebuild takes 5 s instead of 62 s (fp16) or 45 s (int8).

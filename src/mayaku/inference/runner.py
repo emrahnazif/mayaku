@@ -72,4 +72,10 @@ class Runner:
                           "COCO-AP decode", stacklevel=3)
         x, metas = letterbox_batch(images, self.canvas, self._canvases(len(images)))
         with torch.no_grad():
-            return decode_sidecar(self._forward(x), metas, self.sidecar, conf, encode_mask, decode)
+            return self._decode(x, metas, conf, encode_mask, decode)
+
+    def _decode(self, x: Canvases, metas: list[dict[str, Any]], conf: float | None,
+                encode_mask: Callable[..., list[Any]] | None, mode: str
+                ) -> list[Detections] | list[Classification]:
+        """Letterboxed canvases -> their decoded results (`decode_sidecar`)."""
+        return decode_sidecar(self._forward(x), metas, self.sidecar, conf, encode_mask, mode)
