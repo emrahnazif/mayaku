@@ -6,7 +6,7 @@ warm-start it, train, and score the result the way it will be deployed.
 
     >>> import mayaku
     >>> result = mayaku.train(                              # doctest: +SKIP
-    ...     weights="mayaku-n",
+    ...     weights="mayaku-n-det",
     ...     train_annotations="data/train/_annotations.coco.json",
     ...     train_images="data/train",
     ...     val_annotations="data/valid/_annotations.coco.json",
