@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `mayaku predict` takes a folder of images or a video as well as an image, and with an `--output`
+  that isn't `.json` draws the results (masks, boxes, labels) into an image, a folder or a video
+  with PixelFlow, installed the first time it is needed.
+
 - `mayaku export auto` (and `export("auto")`) picks the fastest format for the machine it runs on:
   TensorRT with an NVIDIA GPU, Core ML on a Mac, OpenVINO on another x86-64 CPU, ONNX otherwise.
 

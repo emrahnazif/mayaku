@@ -5,7 +5,7 @@
                  [--epochs N] [--size-budget S] [--set key=value ...]
                  [--device D] [--resume STATE]
     mayaku eval WEIGHTS --annotations A --images I [--output DIR] [--device D]
-    mayaku predict WEIGHTS IMAGE [--conf C] [--output FILE] [--device D]
+    mayaku predict WEIGHTS SOURCE [--conf C] [--output PATH] [--device D]
     mayaku export TARGET WEIGHTS [--output FILE]
     mayaku download [NAME] [--list] [--all]
 
@@ -21,15 +21,18 @@ import json
 from pathlib import Path
 from typing import Any
 
+import cv2
 import pydantic
 import typer
 
 from mayaku.api import evaluate, train, tune_predict
+from mayaku.cli import media
 from mayaku.config import parse_assignments
 from mayaku.engine.evaluation import rle
 from mayaku.inference import Detections, Predictor, from_pretrained
 from mayaku.inference.decode import Classification
 from mayaku.inference.export import TARGETS, _target
+from mayaku.inference.preprocess import read_bgr
 from mayaku.model import obb
 from mayaku.utils.download import (
     DEFAULT_MANIFEST_URL,
@@ -37,6 +40,7 @@ from mayaku.utils.download import (
     list_models,
     resolve_weights,
 )
+from mayaku.utils.requirements import require
 
 app = typer.Typer(
     name="mayaku",
@@ -117,28 +121,70 @@ def _eval(
 @app.command("predict")
 def _predict(
     weights: str = typer.Argument(..., help=_WEIGHTS_HELP),
-    image: Path = typer.Argument(..., exists=True, dir_okay=False),
+    source: Path = typer.Argument(..., exists=True,
+                                  help="An image, a folder of images or a video."),
     conf: float | None = typer.Option(
         None, "--conf", help="Score threshold; default the model's prediction setting (0.4 unless "
              "it records its own)."),
-    output: Path | None = typer.Option(None, "--output", help="Write the JSON here."),
+    output: Path | None = typer.Option(
+        None, "--output", help="A .json file for the results; any other path gets them drawn: "
+        "an image or a folder for images, a video for a video."),
     device: str = typer.Option("auto", "--device", help="cuda, mps or cpu; default auto."),
 ) -> None:
-    """Detect objects in one image (or classify it) and print (or write)
-    the result as JSON."""
+    """Detect objects in an image, a folder of images or a video (or classify
+    images): print the results as JSON, write them, or draw them."""
+    folder, clip = source.is_dir(), media.is_video(source)
+    files = media.images_in(source) if folder else [source]
+    drawn = output if output is not None and output.suffix.lower() != ".json" else None
+    # every argument check, and PixelFlow's install, before the model loads
+    if not files:
+        raise typer.BadParameter(f"no images in {source}")
+    if drawn is not None:
+        if clip and not media.is_video(drawn):
+            raise typer.BadParameter("a video is drawn into a video file (e.g. out.mp4)")
+        if folder and drawn.suffix:
+            raise typer.BadParameter("a folder of images is drawn into a folder")
+        if not (clip or folder) and drawn.suffix and not media.is_image(drawn):
+            raise typer.BadParameter("an image is drawn into an image file or a folder")
+        require("pixelflow")
     runner = from_pretrained(weights, device=device)
-    dets = runner(image, conf)
     names = runner.class_names
-    if isinstance(dets, Classification):
-        payload = {"image": str(image), "classes": [
-            {"class_id": c, "class": names[c], "score": round(p, 4)} for c, p in dets.top(5)]}
+    if drawn is not None and runner.sidecar.get("task") == "classify":
+        raise typer.BadParameter("drawing is for detectors; a classifier writes JSON")
+
+    if clip:
+        with media.video(source) as (fps, frames):
+            if drawn is not None:
+                n = media.write_video(drawn, fps,
+                                      (media.draw(f, runner(f, conf), names) for f in frames))
+                typer.echo(f"{n} frames -> {drawn}")
+                return
+            payload: Any = {"video": str(source), "fps": round(fps, 3), "frames": [
+                {"frame": i, **_payload(runner(f, conf), names)} for i, f in enumerate(frames)]}
     else:
-        payload = {"image": str(image), "detections": _to_json(dets, names)}
+        if drawn is not None:
+            for f in files:
+                dest = drawn if drawn.suffix else drawn / f.name    # a file, or into a folder
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                image = read_bgr(f)
+                cv2.imwrite(str(dest), media.draw(image, runner(image, conf), names))
+            typer.echo(str(drawn))
+            return
+        items = [{"image": str(f), **_payload(runner(f, conf), names)} for f in files]
+        payload = items if folder else items[0]
     text = json.dumps(payload, indent=2)
     if output is None:
         typer.echo(text)
     else:
         output.write_text(text)
+
+
+def _payload(result: Detections | Classification, names: list[str]) -> dict[str, Any]:
+    """One image's results as JSON: its top-5 classes, or its detections."""
+    if isinstance(result, Classification):
+        return {"classes": [{"class_id": c, "class": names[c], "score": round(p, 4)}
+                            for c, p in result.top(5)]}
+    return {"detections": _to_json(result, names)}
 
 
 @app.command("export")

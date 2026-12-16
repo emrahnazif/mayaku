@@ -109,6 +109,58 @@ def test_warm_start_from_other_classes_starts_a_fresh_classifier(run, data, tmp_
     assert any("classifier re-initialised" in x for x in lines)
 
 
+def _clip(images, path, n=4):
+    """A short MP4 of the split's images."""
+    import cv2
+
+    files = sorted(images.glob("*.jpg"))[:n]
+    h, w = cv2.imread(str(files[0])).shape[:2]
+    video = cv2.VideoWriter(str(path), cv2.VideoWriter.fourcc(*"mp4v"), 5, (w, h))
+    for f in files:
+        video.write(cv2.resize(cv2.imread(str(f)), (w, h)))
+    video.release()
+    return path
+
+
+@pytest.mark.slow
+def test_cli_predicts_folders_and_videos_as_json(run, data, tmp_path) -> None:
+    cli, weights, images = CliRunner(), str(run["final_weights"]), data["val_images"]
+    res = cli.invoke(app, ["predict", weights, str(images), "--conf", "0.01", "--device", "cpu"])
+    assert res.exit_code == 0, res.output
+    assert [r["image"] for r in json.loads(res.stdout)] == sorted(str(f) for f in images.glob("*.jpg"))
+    out = tmp_path / "clip.json"
+    res = cli.invoke(app, ["predict", weights, str(_clip(images, tmp_path / "clip.mp4")),
+                           "--output", str(out), "--device", "cpu"])
+    assert res.exit_code == 0, res.output
+    got = json.loads(out.read_text())
+    assert got["fps"] == 5 and [f["frame"] for f in got["frames"]] == [0, 1, 2, 3]
+    res = cli.invoke(app, ["predict", weights, str(tmp_path / "clip.mp4"), "--output",
+                           str(tmp_path / "x.jpg")])
+    assert res.exit_code != 0 and "video file" in res.output
+
+
+@pytest.mark.slow
+def test_cli_draws_images_folders_and_videos(run, data, tmp_path, monkeypatch) -> None:
+    pytest.importorskip("pixelflow", minversion="0.13")
+    import cv2
+
+    monkeypatch.setenv("MAYAKU_AUTOINSTALL", "0")
+    cli, weights, images = CliRunner(), str(run["final_weights"]), data["val_images"]
+    one = sorted(images.glob("*.jpg"))[0]
+    args = ["--conf", "0.01", "--device", "cpu"]
+    assert cli.invoke(app, ["predict", weights, str(one), "--output", str(tmp_path / "one.png"),
+                            *args]).exit_code == 0
+    assert cv2.imread(str(tmp_path / "one.png")).shape == cv2.imread(str(one)).shape
+    assert cli.invoke(app, ["predict", weights, str(images), "--output", str(tmp_path / "all"),
+                            *args]).exit_code == 0
+    assert sorted(f.name for f in (tmp_path / "all").iterdir()) == sorted(
+        f.name for f in images.glob("*.jpg"))
+    res = cli.invoke(app, ["predict", weights, str(_clip(images, tmp_path / "clip.mp4")),
+                           "--output", str(tmp_path / "drawn.mp4"), *args])
+    assert res.exit_code == 0 and res.output.startswith("4 frames"), res.output
+    assert cv2.VideoCapture(str(tmp_path / "drawn.mp4")).get(cv2.CAP_PROP_FRAME_COUNT) == 4
+
+
 @pytest.mark.slow
 def test_cli(run, data, tmp_path, monkeypatch) -> None:
     cli, weights = CliRunner(), str(run["final_weights"])

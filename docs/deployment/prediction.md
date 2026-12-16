@@ -159,10 +159,10 @@ while True:
 ## Command line
 
 ```bash
-mayaku predict WEIGHTS IMAGE [--conf C] [--output FILE] [--device D]
+mayaku predict WEIGHTS SOURCE [--conf C] [--output PATH] [--device D]
 ```
 
-It prints JSON, or writes it to `--output`:
+`SOURCE` is an image, a folder of images or a video. It prints JSON, or writes it to an `--output` ending in `.json`:
 
 ```json
 {
@@ -178,8 +178,18 @@ It prints JSON, or writes it to `--output`:
 - Keypoint models add `keypoints`, a list of `[x, y, visibility_probability]`.
 - Oriented-box models add `rbox_xywhr` (`[cx, cy, w, h, theta_radians]`) and `corners`, the four corner points.
 - Classifiers print `"classes"` (the top five) instead of `"detections"`.
+- A folder gives a list with one such object per image, in file name order. Subfolders are not read.
+- A video gives `{"video": ..., "fps": ..., "frames": [{"frame": 0, "detections": [...]}, ...]}`, one entry per frame.
 
-`mayaku predict` reads one image per call. For many images, use the Python API with `predictor.batch`.
+Any other `--output` draws the results (masks, boxes, class names and scores) with [PixelFlow](https://github.com/datamarkin/pixelflow), which is installed the first time it is needed:
+
+```bash
+mayaku predict best.pt photo.jpg --output photo_drawn.jpg     # an image file, or a folder
+mayaku predict best.pt photos/ --output drawn/                # a folder, same file names
+mayaku predict best.pt street.mp4 --output street_drawn.mp4   # a video, same frame rate
+```
+
+Classifiers can't be drawn; they write JSON.
 
 ## Preprocessing
 
