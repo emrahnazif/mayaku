@@ -20,6 +20,7 @@ from mayaku.model import (
     load_weights,
 )
 from mayaku.model.blocks import SPPFAdd, as_canvas, conv_bn_pairs, rescale_to_init
+from mayaku.model.box import at_anchors, flatten_levels
 from mayaku.model.contract import DEPLOY_OPS, QDQ_OPS, count, export_onnx, randomize_bn
 from mayaku.model.quant import QuantConv2d, ResidualQuant, qdq_export
 
@@ -250,3 +251,11 @@ def test_rescale_to_init_only_lifts() -> None:
     assert [conv.weight.norm().item() for conv, _ in conv_bn_pairs(model)] == lifted
     for (conv, _), n in zip(conv_bn_pairs(model), lifted, strict=True):
         assert n == pytest.approx(2 * _init_norm(conv), rel=1e-4)
+
+
+def test_at_anchors_reads_the_flattened_pyramid_rows() -> None:
+    maps = [torch.randn(2, 5, h, h) for h in (8, 4, 2)]
+    img = torch.tensor([0, 1, 1, 0, 1])
+    anchor = torch.tensor([0, 63, 64, 79, 83])        # first and last of each level
+    assert torch.equal(at_anchors(maps, img, anchor), flatten_levels(maps, 5)[img, anchor])
+    assert at_anchors(maps, img[:0], anchor[:0]).shape == (0, 5)

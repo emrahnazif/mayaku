@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Mask and keypoint decoding on the CPU is faster: the decode reads the mask kernels and keypoint
+  offsets at the kept detections only instead of flattening every anchor, and the frames of a
+  batch that share a size share one set of mask resize tables. Street nano seg on a 1920×1080
+  frame (8 threads, about 5 detections): 6.1 → 5.1 ms. Identical masks; the CUDA decode is
+  unchanged.
+
 - TensorRT box detectors pick their candidate boxes on the GPU inside the same CUDA graph as the
   engine, and only those rows come back to the host for the score threshold and NMS, instead of
   the decode launching its steps one by one over the whole maps. Same detections; one image on an

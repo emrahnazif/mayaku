@@ -22,7 +22,7 @@ from mayaku.model import kpt as kptlib
 from mayaku.model import mask as masklib
 from mayaku.model import obb as obblib
 from mayaku.model.blocks import STRIDES
-from mayaku.model.box import anchor_grid, decode_boxes, flatten_head
+from mayaku.model.box import anchor_grid, at_anchors, decode_boxes, flatten_head
 from mayaku.model.detector import split_outputs
 
 __all__ = ["DEPLOY", "PREDICT", "Classification", "Decode", "Detections", "PredictDecode", "decode",
@@ -240,11 +240,8 @@ def decode(preds, metas, nc, reg_max, seg=False, kpt=0, d=DEPLOY, encode_mask=No
     preds = host_side(preds)
     grp = split_outputs(preds, seg=seg, kpt=kpt, obb=obb)
     dets, idxs, points, stride = postprocess(preds, nc, reg_max, d, grp.get("ang"))
-    # flatten the aux maps once for the whole batch, not per image
-    kflat = masklib.flatten_ker(grp["ker"]) if seg else None
     ms = masklib.stride_of(grp["mask"], grp["head"][0]) if seg else None
-    kpflat = kptlib.flatten_kpt(grp["kpt"], kpt) if kpt else None
-    masks = _decode_masks(grp, dets, idxs, points, stride, kflat, ms, metas, encode_mask) \
+    masks = _decode_masks(grp, dets, idxs, points, stride, ms, metas, encode_mask) \
         if seg else None
     out = []
     for b, meta in enumerate(metas):
@@ -264,7 +261,8 @@ def decode(preds, metas, nc, reg_max, seg=False, kpt=0, d=DEPLOY, encode_mask=No
             if len(det):
                 ai, box = idxs[b], dets[b][:, :4].float()     # box stays on the device
                 heat, off = grp["heat"][b, :kpt].float(), grp["heat"][b, kpt:].float()
-                pxy, pv = kptlib.decode(kpflat[b][ai].float(), points[ai], stride[ai])
+                raw = at_anchors(grp["kpt"], torch.full_like(ai, b), ai).float()
+                pxy, pv = kptlib.decode(raw.view(len(ai), kpt, 3), points[ai], stride[ai])
                 vis = pv.sigmoid()
                 pxy = kptlib.snap(pxy, vis, heat, off, box)
                 pxy, vis = torch.cat((pxy, vis[..., None]), -1).cpu().split((2, 1), -1)
@@ -277,7 +275,7 @@ def decode(preds, metas, nc, reg_max, seg=False, kpt=0, d=DEPLOY, encode_mask=No
     return out
 
 
-def _decode_masks(grp, dets, idxs, points, stride, kflat, ms, metas, encode_mask):
+def _decode_masks(grp, dets, idxs, points, stride, ms, metas, encode_mask):
     """Every image's masks, the whole batch at once (`masklib.box_masks`):
     per image a list of `encode_mask`'s encodings, or a (n, h, w) bool
     tensor on the CPU."""
@@ -291,7 +289,7 @@ def _decode_masks(grp, dets, idxs, points, stride, kflat, ms, metas, encode_mask
         flat = [None] * base[-1]
     else:
         out = [torch.zeros(n, *m["shape"], dtype=torch.bool) for n, m in zip(counts, metas, strict=True)]
-    chunks = masklib.box_masks(grp["mask"].float(), img, kflat[img, ai].float(), points[ai],
+    chunks = masklib.box_masks(grp["mask"].float(), img, at_anchors(grp["ker"], img, ai).float(), points[ai],
                                stride[ai], torch.cat([d[:, :4] for d in dets]).float(), ms, metas,
                                MASK_BUDGET)
     for idx, m, rects in chunks:

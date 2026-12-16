@@ -51,6 +51,21 @@ def flatten_levels(maps, c):
     return torch.cat([m.reshape(b, c, -1) for m in maps], 2).permute(0, 2, 1)
 
 
+def at_anchors(maps, img, anchor):
+    """Per-level maps [(B, c, h, w), ...] read at (image, anchor) pairs ->
+    (n, c): the rows `flatten_levels(maps, c)[img, anchor]` without
+    flattening the whole pyramid, as a decode reads a few anchors of
+    thousands. Each level is read at every pair and a later level wins
+    from its first anchor on, so the device never waits on the host."""
+    out, start = None, 0
+    for m in maps:
+        f = m.flatten(2)
+        rows = f[img, :, (anchor - start).clamp(0, f.shape[2] - 1)]
+        out = rows if out is None else torch.where((anchor >= start)[:, None], rows, out)
+        start += f.shape[2]
+    return out
+
+
 def flatten_head(preds, nc, reg_max, contiguous=True):
     """[cls0, box0, cls1, box1, ...] -> (B, N, nc), (B, N, 4R), level shapes.
     `contiguous=False` leaves both as strided views of one concatenation each:

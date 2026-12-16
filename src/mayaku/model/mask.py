@@ -181,25 +181,26 @@ def _axis(cells, mask_stride, offset, fit, out, device):
 
 
 class _Axis:
-    """One axis (rows or columns) of a batch's box masks: the images' `_axis`
-    tables padded to the largest (past an image's edge `lo` is -1, which
-    fails every box), the boxes' cell ranges [c0, c1), and the pixel ranges
-    [r0, r1) their masks can occupy."""
+    """One axis (rows or columns) of a batch's box masks: the `_axis`
+    tables of the batch's image geometries, padded to the largest (past an
+    image's edge `lo` is -1, which fails every box), the boxes' cell ranges
+    [c0, c1), and the pixel ranges [r0, r1) their masks can occupy."""
 
     def __init__(self, metas, dim, cells, mask_stride, img, c0, c1):
         from mayaku.data.geometry import fitted
 
-        dev, nb = c0.device, len(metas)
-        n = max(m["shape"][dim] for m in metas)
-        self.cells, self.n, self.img, self.c0, self.c1 = cells, n, img, c0, c1
-        self.weights = torch.zeros(nb, n, cells, device=dev)
-        lo = torch.full((nb, n), -1, device=dev)
-        hi = torch.zeros(nb, n, dtype=torch.long, device=dev)
-        for b, m in enumerate(metas):
-            size, offset = m["shape"][dim], m["pad"][1 - dim]     # pad is (left, top)
-            fit = fitted(m["shape"], m["ratio"])[dim]
-            self.weights[b, :size], lo[b, :size], hi[b, :size] = _axis(cells, mask_stride, offset,
-                                                                       fit, size, dev)
+        # (size, offset, fit) per image, pad is (left, top); images that share one share a table
+        geoms = [(m["shape"][dim], m["pad"][1 - dim], fitted(m["shape"], m["ratio"])[dim])
+                 for m in metas]
+        unique = list(dict.fromkeys(geoms))
+        img = torch.tensor([unique.index(g) for g in geoms], device=c0.device)[img]
+        tables = [_axis(cells, mask_stride, offset, fit, size, c0.device)
+                  for size, offset, fit in unique]
+        n = max(size for size, _, _ in unique)
+        self.weights = torch.stack([F.pad(w, (0, 0, 0, n - len(w))) for w, _, _ in tables])
+        lo = torch.stack([F.pad(t, (0, n - len(t)), value=-1) for _, t, _ in tables])
+        hi = torch.stack([F.pad(t, (0, n - len(t))) for _, _, t in tables])
+        self.img, self.c0, self.c1 = img, c0, c1
         ok = (lo[img] >= c0[:, None]) & (hi[img] < c1[:, None])
         self.r0 = ok.to(torch.uint8).argmax(1)
         self.r1 = self.r0 + ok.sum(1)
@@ -211,10 +212,11 @@ class _Axis:
         the weights (g, n_px, n_cells), zero outside both."""
         c = self.c0[k, None] + torch.arange(n_cells, device=k.device)
         inc = c < self.c1[k, None]
-        c = c.clamp(max=self.cells - 1)
+        _, n, cells = self.weights.shape
+        c = c.clamp(max=cells - 1)
         r = self.r0[k, None] + torch.arange(n_px, device=k.device)
         okr = r < self.r1[k, None]
-        w = self.weights[self.img[k, None, None], r.clamp(max=self.n - 1)[:, :, None], c[:, None, :]]
+        w = self.weights[self.img[k, None, None], r.clamp(max=n - 1)[:, :, None], c[:, None, :]]
         return c, inc, okr, w * (okr[:, :, None] & inc[:, None, :])
 
 
