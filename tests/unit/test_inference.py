@@ -249,10 +249,12 @@ def _assert_float_skips(path) -> None:
     ("openvino", "fp16"), ("openvino", "int8"), ("tensorrt", "fp16"), ("tensorrt", "int8"),
     ("tensorrt", "fp32"),
 ])
-def test_every_target_exports_and_runs(run, predictor, tmp_path, target, precision) -> None:
+def test_every_target_exports_and_runs(run, predictor, tmp_path, target, precision,
+                                       monkeypatch) -> None:
     """Export checks the artifact's maps against the model itself; here the
     artifact also runs end to end through `ArtifactPredictor`."""
     _runtime(target)
+    monkeypatch.setenv("MAYAKU_CACHE_DIR", str(tmp_path / "cache"))
     path = predictor.export(target, tmp_path / ("m" + TARGETS[target].suffix), precision)
     a = ArtifactPredictor(path, "cpu" if target != "tensorrt" else "cuda")
     assert a.sidecar["export"] == {"target": target, "precision": precision}
@@ -267,7 +269,10 @@ def test_every_target_exports_and_runs(run, predictor, tmp_path, target, precisi
     assert all(abs(len(g) - len(w)) <= max(3, len(w) // 10) for g, w in zip(got, want, strict=True))
     if (target, precision) == ("coreml", "int8"):
         _assert_float_skips(path)
-    if target == "tensorrt":    # the first call records a CUDA graph, later calls replay it
+    if target == "tensorrt":
+        # the build kept its layer timings for the next one
+        assert any((tmp_path / "cache" / "tensorrt").glob("*.timing"))
+        # the first call records a CUDA graph, later calls replay it
         s = open_session(path, a.sidecar, "cuda")
         px = torch.randint(0, 256, (2, 1, *a.canvas, 3), dtype=torch.uint8,
                            generator=torch.Generator().manual_seed(0)).numpy()

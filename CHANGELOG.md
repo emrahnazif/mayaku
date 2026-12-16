@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- TensorRT exports keep the layer timings they measure (per GPU and TensorRT version, under
+  `~/.cache/mayaku/tensorrt`, or `$MAYAKU_CACHE_DIR/tensorrt`), so building again is fast: nano at 800×800 on an RTX 3090
+  (TensorRT 10.9), a rebuild takes 5 s instead of 62 s (fp16) or 45 s (int8).
+
 - Auto-config turns the horizontal flip off when the classes encode the side of the image, such
   as numbered left and right teeth: a flip that keeps the class would teach the wrong one. It
   fires on one of the 100 RF100-VL datasets (ufba-425), where the flip off gave +11.9 valid AP

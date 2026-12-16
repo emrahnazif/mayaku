@@ -20,6 +20,7 @@ node, as TensorRT 10's fp16 flag does.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,10 @@ def write(model: Detector, path: Path, canvas: tuple[int, int], precision: str,
             raise RuntimeError(f"TensorRT could not parse the ONNX graph:\n{errors}")
     config = builder.create_builder_config()
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, _WORKSPACE)
+    # the layer timings, kept per GPU and TensorRT version, make a rebuild fast
+    cache = _timing_cache_path(trt.__version__)
+    config.set_timing_cache(config.create_timing_cache(
+        cache.read_bytes() if cache.is_file() else b""), ignore_mismatch=False)
     if not strongly_typed:
         if precision == "fp32":
             config.clear_flag(trt.BuilderFlag.TF32)   # fp32 means fp32
@@ -83,8 +88,22 @@ def write(model: Detector, path: Path, canvas: tuple[int, int], precision: str,
     engine = builder.build_serialized_network(network, config)
     if engine is None:
         raise RuntimeError("TensorRT failed to build the engine; see its log above")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache.with_suffix(f".{os.getpid()}.tmp")      # a concurrent build may write it too
+    tmp.write_bytes(bytes(config.get_timing_cache().serialize()))
+    tmp.replace(cache)
     path.write_bytes(bytes(engine))
     embed_sidecar(path, "tensorrt", dict(sidecar))
+
+
+def _timing_cache_path(version: str) -> Path:
+    """TensorRT's timing cache for this GPU and TensorRT version, under
+    ``$MAYAKU_CACHE_DIR`` when set, else the user's cache directory."""
+    root = os.environ.get("MAYAKU_CACHE_DIR")
+    base = Path(root).expanduser() if root else \
+        Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mayaku"
+    gpu = torch.cuda.get_device_name().replace(" ", "-")
+    return base / "tensorrt" / f"{gpu}-trt{version}.timing"
 
 
 def _fp16_graph(src: Path, canvas: tuple[int, int], batch: int = 1) -> Path:
