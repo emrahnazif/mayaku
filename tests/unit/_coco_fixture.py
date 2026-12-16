@@ -20,15 +20,16 @@ from mayaku.data import CocoDetection
 SYNTH_KPT = 3   # keypoints per synthetic object
 
 
-def synthetic_coco(root, n=12, nc=4, seed=0, masks=True):
-    """Write `n` images and an instances.json under `root`; return its path.
-    `masks` False writes box-only annotations (``"segmentation": []``, as
-    RF100-VL does)."""
+def synthetic_coco(root, n=12, nc=4, seed=0, masks=True,
+                   sizes=((360, 480), (480, 360), (400, 400), (300, 500))):
+    """Write `n` images, each one of the (height, width) `sizes`, and an
+    instances.json under `root`; return its path. `masks` False writes
+    box-only annotations (``"segmentation": []``, as RF100-VL does)."""
     rng = random.Random(seed)
     os.makedirs(root, exist_ok=True)
     images, anns = [], []
     for i in range(n):
-        h, w = rng.choice([(360, 480), (480, 360), (400, 400), (300, 500)])
+        h, w = rng.choice(sizes)
         img = np.full((h, w, 3), 40, np.uint8)
         # one object per image is under 32x32, so AP-S has a bucket to report on
         for k in range(rng.randint(2, 5)):

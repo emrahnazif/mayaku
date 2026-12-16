@@ -30,6 +30,7 @@ from mayaku.config import MayakuConfig
 from mayaku.data.canvas import canvas_for_data
 from mayaku.data.coco import load_coco
 from mayaku.tuning.dataset_stats import DatasetStats, analyze_dataset
+from mayaku.tuning.recipe import collect_set_paths, size_budget
 
 __all__ = ["health_check"]
 
@@ -45,7 +46,8 @@ def health_check(annotations: str | Path, images: str | Path,
     the one auto-config would pick), distributions, and factual ``warnings``."""
     cfg = cfg or MayakuConfig()
     coco = load_coco(str(images), str(annotations))
-    canvas = cfg.input.canvas_hw or canvas_for_data(coco.shapes, cfg.input.size_budget)
+    budget = size_budget(cfg, coco.shapes, collect_set_paths(cfg.model_dump(exclude_unset=True)))
+    canvas = cfg.input.canvas_hw or canvas_for_data(coco.shapes, budget)
     stats = analyze_dataset(coco, canvas)
     return {
         "images": stats.num_images,

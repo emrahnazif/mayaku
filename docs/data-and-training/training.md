@@ -109,6 +109,7 @@ Every image is resized, preserving its aspect ratio, and padded onto one fixed r
 
 - `input.size_budget` (default `800`) is the compute dial. The canvas never has more than `size_budget²` pixels.
 - The canvas shape follows your data. If nearly all training images share one aspect ratio, the canvas takes that ratio, so a 16:9 dataset at budget 800 trains on a 576×1024 canvas instead of 800×800 with padding bars. Mixed aspect ratios get a square canvas.
+- Small images are not blown up. If you leave the budget at its default, auto-config lowers it to twice your images' median side (√(height × width)), never below 512. A dataset of 300×300 images trains on a 576×576 canvas, not 800×800. On the 13 RF100-VL datasets this changes, the nano model scored the same AP (+0.10 on average) and trained in 31% less time on an RTX 3060. Setting `input.size_budget` yourself keeps your budget.
 - Both sides are always multiples of 32.
 
 | Size budget | 1:1 data | 4:3 data | 16:9 data |
@@ -133,6 +134,7 @@ At the start of training, Mayaku fills in the settings you left unset from your 
 | Field | Set to | When |
 |---|---|---|
 | `model.num_classes` | The number of categories | Always |
+| `input.size_budget` | Twice your images' median side, never below 512, when that is under the budget (see [Input size](#input-size)) | Small images |
 | `input.canvas_hw` | The canvas for your images' aspect ratio under `input.size_budget` | Always |
 | `model.keypoints.names`, `model.keypoints.flip_pairs` | Taken from the categories' keypoint names | Keypoint models |
 | `train.epochs` | `100` | Fine-tuning, 10 or more images |

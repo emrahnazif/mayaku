@@ -3,7 +3,8 @@
 Two kinds of override, both skipped for any field the user set explicitly:
 
 * **Structural facts**, at any dataset size: the class count, the canvas (the
-  data's aspect under the size budget, `mayaku.data.canvas.canvas_for_data`),
+  data's aspect under the size budget, `mayaku.data.canvas.canvas_for_data`,
+  and the budget itself lowered for small images, `size_budget`),
   for a keypoint model, the keypoint names and left/right flip pairs the
   annotations define, the mask branch turned off when the annotations
   carry no masks (a segmentation checkpoint fine-tuned on box-only data), and
@@ -39,7 +40,7 @@ import numpy as np
 
 from mayaku.config import MayakuConfig, merge_overrides
 from mayaku.config.io import deep_merge
-from mayaku.data.canvas import canvas_for_data
+from mayaku.data.canvas import CANVAS_ALIGN, Shapes, canvas_for_data
 
 if TYPE_CHECKING:
     from mayaku.data.coco import CocoLabels
@@ -57,6 +58,7 @@ AUTO_PATHS: Final = OPTIMIZER_PATHS | frozenset({
     "model.seg",
     "model.keypoints.names",
     "model.keypoints.flip_pairs",
+    "input.size_budget",
     "input.canvas_hw",
     "train.epochs",
     "train.final_frac",
@@ -65,6 +67,12 @@ AUTO_PATHS: Final = OPTIMIZER_PATHS | frozenset({
     "train.aug.hflip",
     "train.final_aug.hflip",
 })
+
+#: Small images are upscaled at most this much (their median side, sqrt(h * w)),
+#: into a size budget no smaller than `MIN_CAPPED_BUDGET`: upscaling further
+#: adds pixels, not detail (13 RF100-VL sets, nano: same AP, 31% less time).
+MAX_UPSCALE: Final = 2.0
+MIN_CAPPED_BUDGET: Final = 512
 
 #: Below this image count there is too little signal to pick a fine-tune
 #: schedule; only the structural facts are applied.
@@ -133,11 +141,25 @@ def _side_encoded(coco: CocoLabels) -> bool:
     return int(min(mirrored.any(1).sum(), mirrored.any(0).sum())) >= MIN_MIRROR_PAIRS
 
 
-def _structural(coco: CocoLabels, cfg: MayakuConfig) -> dict[str, Any]:
-    """The dataset's structural facts as config overrides."""
+def size_budget(cfg: MayakuConfig, shapes: Shapes, user_set_paths: Collection[str]) -> int:
+    """The size budget auto-config trains these image shapes at: the user's
+    when they set it, else the configured one lowered for small images to
+    `MAX_UPSCALE` times their median side (aligned down, at least
+    `MIN_CAPPED_BUDGET`)."""
+    budget = cfg.input.size_budget
+    if "input.size_budget" in user_set_paths or len(shapes) == 0:
+        return budget
+    side = float(np.median(np.sqrt(np.prod(np.asarray(shapes, np.float64), axis=1))))
+    cap = int(MAX_UPSCALE * side) // CANVAS_ALIGN * CANVAS_ALIGN
+    return min(budget, max(MIN_CAPPED_BUDGET, cap))
+
+
+def _structural(coco: CocoLabels, cfg: MayakuConfig, budget: int) -> dict[str, Any]:
+    """The dataset's structural facts as config overrides, the canvas under
+    `budget`."""
     out: dict[str, Any] = {
         "model": {"num_classes": len(coco.cat_ids)},
-        "input": {"canvas_hw": canvas_for_data(coco.shapes, cfg.input.size_budget)},
+        "input": {"size_budget": budget, "canvas_hw": canvas_for_data(coco.shapes, budget)},
     }
     if cfg.model.seg and not coco.has_masks:
         # a segmentation checkpoint fine-tuned on box-only data: no mask to learn
@@ -195,7 +217,8 @@ def apply_auto_config(cfg: MayakuConfig, coco: CocoLabels, user_set_paths: Colle
         tuned = (_finetune(len(coco.shapes), len(coco.cat_ids), cfg.model.tier,
                            optimizer=not OPTIMIZER_PATHS & set(user_set_paths))
                  if finetune else {})
-        overrides = deep_merge(_structural(coco, cfg), tuned)
+        budget = size_budget(cfg, coco.shapes, user_set_paths)
+        overrides = deep_merge(_structural(coco, cfg, budget), tuned)
         overrides = _filter_unset(overrides, user_set_paths)
     new = merge_overrides(cfg, overrides)
     required = _required(coco, new)

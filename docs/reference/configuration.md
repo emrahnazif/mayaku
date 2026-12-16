@@ -105,7 +105,7 @@ The canvas: the fixed input size every image is letterboxed onto, for training, 
 
 | Field | Default | Meaning |
 |---|---|---|
-| `input.size_budget` | `800` | The canvas has at most `size_budget²` pixels. Must be a multiple of 32. The command-line shortcut is `--size-budget`. For classifiers the default is 224. |
+| `input.size_budget` | `800` | The canvas has at most `size_budget²` pixels. Must be a multiple of 32. The command-line shortcut is `--size-budget`. Left unset, auto-config lowers it for small images (see [Input size](/docs/data-and-training/training.md#input-size)). For classifiers the default is 224. |
 | `input.canvas_hw` | `null` | The canvas `[height, width]`. `null` lets auto-config pick the shape that fits your data's aspect ratio under the budget. Set it to fix the canvas exactly. Both sides must be multiples of 32. |
 
 See [Training: input size](/docs/data-and-training/training.md#input-size).

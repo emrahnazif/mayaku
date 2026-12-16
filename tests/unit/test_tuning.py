@@ -8,10 +8,11 @@ import json
 import pytest
 
 from mayaku.config import KeypointConfig, MayakuConfig, ModelConfig
+from mayaku.data.canvas import canvas_for_data
 from mayaku.data.coco import load_coco
 from mayaku.health import health_check
 from mayaku.tuning import AUTO_PATHS, analyze_dataset, apply_auto_config, collect_set_paths
-from mayaku.tuning.recipe import ADAMW_LR, FINETUNE_EPOCHS
+from mayaku.tuning.recipe import ADAMW_LR, FINETUNE_EPOCHS, size_budget
 
 from ._coco_fixture import synthetic_coco
 
@@ -114,6 +115,27 @@ def test_tiny_datasets_get_structure_only(tmp_path) -> None:
     small = load_coco(str(tmp_path), synthetic_coco(str(tmp_path), n=5))
     cfg, _ = apply_auto_config(MayakuConfig(), small)
     assert cfg.model.num_classes == 4 and cfg.train == MayakuConfig().train
+
+
+def test_small_images_are_upscaled_at_most_twice() -> None:
+    cfg = MayakuConfig()
+    assert size_budget(cfg, [(1080, 1920)] * 3, ()) == 800
+    assert size_budget(cfg, [(300, 300)] * 3, ()) == 576        # 2 x 300, aligned down
+    assert size_budget(cfg, [(120, 160), (240, 320), (240, 320)], ()) == 544
+    assert size_budget(cfg, [(64, 64)], ()) == 512
+    assert size_budget(cfg, [(64, 64)], {"input.size_budget"}) == 800
+
+
+def test_auto_config_lowers_the_budget_of_small_images_unless_it_is_set(tmp_path) -> None:
+    ann = synthetic_coco(str(tmp_path), n=12, sizes=[(120, 160), (160, 120), (133, 133)])
+    small = load_coco(str(tmp_path), ann)
+    cfg, changes = apply_auto_config(MayakuConfig(), small)
+    assert cfg.input.size_budget == 512 and ("input.size_budget", 800, 512) in changes
+    assert cfg.input.canvas_hw == canvas_for_data(small.shapes, 512)
+    assert health_check(ann, tmp_path)["canvas"] == list(cfg.input.canvas_hw)
+    raw = {"input": {"size_budget": 800}}
+    cfg, _ = apply_auto_config(MayakuConfig.model_validate(raw), small, collect_set_paths(raw))
+    assert cfg.input.canvas_hw == canvas_for_data(small.shapes, 800)
 
 
 def test_health_report(tmp_path) -> None:

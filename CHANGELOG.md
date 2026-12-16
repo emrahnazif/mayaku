@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Auto-config no longer upscales small images more than twice: a size budget you left at its
+  default is lowered to twice the training images' median side, never below 512. On the 13
+  RF100-VL datasets this changes (canvas 800 to 512-768), the nano model scored the same validation
+  AP (+0.10 on average) and trained in 31% less time on an RTX 3060.
+
 - `mayaku predict` takes a folder of images or a video as well as an image, and with an `--output`
   that isn't `.json` draws the results (masks, boxes, labels) into an image, a folder or a video
   with PixelFlow, installed the first time it is needed.
