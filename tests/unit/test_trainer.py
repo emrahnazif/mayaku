@@ -94,6 +94,20 @@ def test_tiny_run_learns(tmp_path, qat) -> None:
     assert ("AP_int8" in best) == qat
 
 
+def test_an_epoch_is_saved_before_it_is_scored(tmp_path, monkeypatch) -> None:
+    def fail(*_, **__):
+        raise RuntimeError("out of memory")
+    monkeypatch.setattr("mayaku.engine.trainer.evaluate", fail)
+    r = dataclasses.replace(BASE, epochs=1, batch=4, lr_ref_batch=4, amp=False,
+                            recalibrate_images=4)
+    tr = fixture(tmp_path / "train", n=4, canvas=64, seed=3)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        train(Detector(TINY, tr.nc, tr.canvas), tr, tr, r, log_every=0,
+              out=str(tmp_path), workers=0, log=lambda *_: None)
+    assert (tmp_path / "last.pt").exists()
+    assert torch.load(tmp_path / "state.pt", weights_only=True)["epoch"] == 0
+
+
 def test_ema_int8_ranges_count_as_observed_with_the_live_ones() -> None:
     """The EMA copies the live range buffers; it must also take over whether
     they were observed, or its first int8 forward would re-observe them."""

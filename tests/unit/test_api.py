@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 import mayaku
 from mayaku.cli import app
 from mayaku.config import parse_assignments
+from mayaku.engine.trainer import load_state
 from mayaku.utils.checkpoint import read_deploy_checkpoint
 
 from ._coco_fixture import synthetic_coco
@@ -70,6 +71,8 @@ def test_resume_continues_the_run(run, data, tmp_path) -> None:
     state = torch.load(train_dir / "state.pt", weights_only=True)
     state["epoch"] = 0                                 # as if stopped after epoch 0
     torch.save(state, train_dir / "state.pt")
+    # the best score so far comes from best.json
+    assert load_state(train_dir)["best"] == json.loads((train_dir / "best.json").read_text())
     mayaku.train(**data, resume=train_dir, device="cpu", log=lambda *_: None)
     epochs = [json.loads(line)["epoch"] for line in (train_dir / "log.jsonl").open()]
     assert epochs == [0, 1, 1]                         # the log is appended to, not replaced

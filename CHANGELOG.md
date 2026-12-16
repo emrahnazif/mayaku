@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A training run saves each epoch (`last.pt`, and `state.pt` to resume from) before it evaluates
+  it. An evaluation that failed, out of GPU memory for example, used to lose the whole epoch.
+  Resuming takes the best score so far from `best.json`.
+
 - Fine-tuning from weights trained on other classes starts a fresh classifier. The pretrained
   classifier was kept whenever the class count happened to match, so a fine-tune began with
   another dataset's class meanings. It now carries over only for the same class names.

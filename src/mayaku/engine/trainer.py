@@ -486,7 +486,7 @@ def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
             json.dump({**dataclasses.asdict(model.cfg), "qat": qat}, f, indent=2)
         open(log_path, "w").close()
     stats = CLS_STATS if model.task == "classify" else STATS
-    records, best = [], resume["best"] if resume else {}
+    records, best = [], resume.get("best", {}) if resume else {}
     final_start = r.epochs - r.final_epochs
     pending = 0     # micro-batches in the step being accumulated, across epochs
 
@@ -563,6 +563,14 @@ def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
         # honest statistics for everything scored or saved below
         recalibrate(ema.model, train_ds, r.recalibrate_images,
                     device=device, workers=min(workers, 4))
+        # the epoch is saved before it is scored, so a failed evaluation
+        # does not lose it; the best score so far lives in best.json
+        if out:
+            save_checkpoint(ema.model, os.path.join(out, "last.pt"), sidecar)
+            state = {"epoch": epoch, "model": model.state_dict(), "ema": ema.model.state_dict(),
+                     "ema_updates": ema.updates, "optimizer": opt.state_dict(),
+                     "scaler": scaler.state_dict(), SIDECAR_KEY: sidecar}
+            atomic_save(state, os.path.join(out, STATE))
         if val_ds is not None and ((epoch + 1) % eval_every == 0 or epoch == r.epochs - 1):
             # the logged metrics are the fp32 graph's; a QAT model is also
             # scored through the int8 simulation (ranges frozen in eval)
@@ -590,11 +598,6 @@ def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
         if out:
             with open(log_path, "a") as f:
                 f.write(json.dumps(rec) + "\n")
-            save_checkpoint(ema.model, os.path.join(out, "last.pt"), sidecar)
-            state = {"epoch": epoch, "model": model.state_dict(), "ema": ema.model.state_dict(),
-                     "ema_updates": ema.updates, "optimizer": opt.state_dict(),
-                     "scaler": scaler.state_dict(), "best": best, SIDECAR_KEY: sidecar}
-            atomic_save(state, os.path.join(out, STATE))
         synchronize()
     if not main:
         return None, None, []
@@ -603,8 +606,13 @@ def train(model, train_ds, val_ds, r=BASE, device="cpu", out=None,
 
 def load_state(path):
     """The training state `train` wrote, from the file or its run directory,
-    with its sidecar checked; pass it to `train` as `resume`."""
+    with its sidecar checked and the best score from the best.json beside it;
+    pass it to `train` as `resume`."""
     path = os.path.join(path, STATE) if os.path.isdir(path) else str(path)
     state = torch.load(path, map_location="cpu", weights_only=True)
     check_sidecar(state.get(SIDECAR_KEY), path)
+    best = os.path.join(os.path.dirname(path), "best.json")
+    if os.path.exists(best):
+        with open(best) as f:
+            state["best"] = json.load(f)
     return state
