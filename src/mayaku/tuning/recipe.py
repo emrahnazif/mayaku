@@ -5,8 +5,10 @@ Two kinds of override, both skipped for any field the user set explicitly:
 * **Structural facts**, at any dataset size: the class count, the canvas (the
   data's aspect under the size budget, `mayaku.data.canvas.canvas_for_data`),
   for a keypoint model, the keypoint names and left/right flip pairs the
-  annotations define, and the mask branch turned off when the annotations
-  carry no masks (a segmentation checkpoint fine-tuned on box-only data).
+  annotations define, the mask branch turned off when the annotations
+  carry no masks (a segmentation checkpoint fine-tuned on box-only data), and
+  the horizontal flip turned off when classes encode the side of the image
+  (left / right teeth), where a flip would teach the wrong class.
 * **The fine-tune recipe**, applied only when training starts from pretrained
   weights and the dataset has at least `MIN_IMAGES_FOR_AUTO_CONFIG` images:
   run length, the clean final stage, the assigner, the optimizer and its
@@ -33,7 +35,10 @@ from __future__ import annotations
 from collections.abc import Collection, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
+import numpy as np
+
 from mayaku.config import MayakuConfig, merge_overrides
+from mayaku.config.io import deep_merge
 from mayaku.data.canvas import canvas_for_data
 
 if TYPE_CHECKING:
@@ -57,11 +62,26 @@ AUTO_PATHS: Final = OPTIMIZER_PATHS | frozenset({
     "train.final_frac",
     "train.assigner_warmup",
     "train.aug.mosaic",
+    "train.aug.hflip",
+    "train.final_aug.hflip",
 })
 
 #: Below this image count there is too little signal to pick a fine-tune
 #: schedule; only the structural facts are applied.
 MIN_IMAGES_FOR_AUTO_CONFIG: Final = 10
+
+# Classes encode the side of the image when at least MIN_MIRROR_PAIRS classes
+# keep SIDE_PIN of their boxes (SIDE_MIN_BOXES or more) in the left half and
+# have a partner kept as firmly in the right half at the mirrored spot (mean
+# box centres within MIRROR_TOL of each other's mirror image), as numbered
+# teeth do. A class that only sits on one side (a fixed camera) has no
+# partner and keeps the flip. On RF100-VL this fires on ufba-425 alone (14
+# pairs of teeth), where turning the flip off gave +11.9 val / +7.2 test AP
+# (v4 large, mayaku 4 benchmark, 2026-12).
+SIDE_PIN: Final = 0.95
+SIDE_MIN_BOXES: Final = 10
+MIRROR_TOL: Final = 0.05
+MIN_MIRROR_PAIRS: Final = 2
 
 # Fine-tune run length, at any dataset size (babasu, YOLO and RF-DETR all
 # fine-tune for 100 epochs).
@@ -89,6 +109,30 @@ _MOSAIC_BY_SIZE: Final = (
 )
 
 
+def _side_encoded(coco: CocoLabels) -> bool:
+    """Whether the classes encode the side of the image (see `SIDE_PIN`)."""
+    labels = list(coco.labels)
+    counts = [len(x) for x in labels]
+    if not sum(counts):
+        return False
+    boxes = np.concatenate(labels)
+    hw = np.repeat(coco.shapes.astype(np.float32), counts, 0)
+    cls, nc = boxes[:, 0].astype(np.int64), len(coco.cat_ids)
+    cx = (boxes[:, 1] + boxes[:, 3]) / (2 * hw[:, 1])
+    cy = (boxes[:, 2] + boxes[:, 4]) / (2 * hw[:, 0])
+    n = np.bincount(cls, minlength=nc)
+    seen = np.maximum(n, 1)
+    left = np.bincount(cls, cx < 0.5, nc) / seen
+    mx, my = np.bincount(cls, cx, nc) / seen, np.bincount(cls, cy, nc) / seen
+    enough = n >= SIDE_MIN_BOXES
+    lefts = np.flatnonzero(enough & (left >= SIDE_PIN))
+    rights = np.flatnonzero(enough & (left <= 1 - SIDE_PIN))
+    mirrored = np.maximum(abs(mx[lefts, None] - (1 - mx[rights])),
+                          abs(my[lefts, None] - my[rights])) <= MIRROR_TOL
+    # classes on each side with a partner: a pair needs one of each
+    return int(min(mirrored.any(1).sum(), mirrored.any(0).sum())) >= MIN_MIRROR_PAIRS
+
+
 def _structural(coco: CocoLabels, cfg: MayakuConfig) -> dict[str, Any]:
     """The dataset's structural facts as config overrides."""
     out: dict[str, Any] = {
@@ -98,6 +142,8 @@ def _structural(coco: CocoLabels, cfg: MayakuConfig) -> dict[str, Any]:
     if cfg.model.seg and not coco.has_masks:
         # a segmentation checkpoint fine-tuned on box-only data: no mask to learn
         out["model"]["seg"] = False
+    if _side_encoded(coco):
+        out["train"] = {"aug": {"hflip": 0.0}, "final_aug": {"hflip": 0.0}}
     if cfg.model.keypoints is not None and coco.kpt_names:
         out["model"]["keypoints"] = {"names": tuple(coco.kpt_names),
                                      "flip_pairs": coco.kpt_flip_pairs}
@@ -149,7 +195,7 @@ def apply_auto_config(cfg: MayakuConfig, coco: CocoLabels, user_set_paths: Colle
         tuned = (_finetune(len(coco.shapes), len(coco.cat_ids), cfg.model.tier,
                            optimizer=not OPTIMIZER_PATHS & set(user_set_paths))
                  if finetune else {})
-        overrides = _structural(coco, cfg) | tuned
+        overrides = deep_merge(_structural(coco, cfg), tuned)
         overrides = _filter_unset(overrides, user_set_paths)
     new = merge_overrides(cfg, overrides)
     required = _required(coco, new)

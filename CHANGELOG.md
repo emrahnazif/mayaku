@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Auto-config turns the horizontal flip off when the classes encode the side of the image, such
+  as numbered left and right teeth: a flip that keeps the class would teach the wrong one. It
+  fires on one of the 100 RF100-VL datasets (ufba-425), where the flip off gave +11.9 valid AP
+  for the mayaku 4 large model. A flip you set yourself is kept.
+
 - A training run saves each epoch (`last.pt`, and `state.pt` to resume from) before it evaluates
   it. An evaluation that failed, out of GPU memory for example, used to lose the whole epoch.
   Resuming takes the best score so far from `best.json`.

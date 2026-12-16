@@ -3,6 +3,8 @@ and the rule that explicit user values always win."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from mayaku.config import KeypointConfig, MayakuConfig, ModelConfig
@@ -133,3 +135,42 @@ def test_a_mask_branch_without_masks_in_the_data_is_dropped(tmp_path) -> None:
     with_masks = load_coco(str(tmp_path / "m"), synthetic_coco(str(tmp_path / "m"), n=12))
     assert apply_auto_config(seg, with_masks)[0].model.seg
     assert apply_auto_config(seg, box_only, {"model.seg"})[0].model.seg
+
+
+def _boxes_at(tmp_path, spots):
+    """20 box-only 400x400 images, each with a 40x40 box of class c at every
+    (c, x, y) in `spots`; no pixels needed."""
+    images = [{"id": i, "file_name": f"{i}.jpg", "height": 400, "width": 400} for i in range(20)]
+    anns = [{"id": 1 + i * len(spots) + k, "image_id": i, "category_id": c,
+             "bbox": [x + i % 3, y, 40, 40], "area": 1600, "iscrowd": 0}
+            for i in range(20) for k, (c, x, y) in enumerate(spots)]
+    cats = [{"id": c, "name": f"c{c}"} for c in sorted({c for c, _, _ in spots})]
+    path = tmp_path / "instances.json"
+    path.write_text(json.dumps({"images": images, "annotations": anns, "categories": cats}))
+    return load_coco(str(tmp_path), str(path))
+
+
+# upper and lower teeth, left and right at mirrored spots
+TEETH = [(1, 40, 60), (2, 320, 60), (3, 40, 300), (4, 320, 300)]
+
+
+def test_classes_that_encode_the_side_turn_the_flip_off(tmp_path) -> None:
+    cfg, changes = apply_auto_config(MayakuConfig(), _boxes_at(tmp_path, TEETH))
+    assert cfg.train.aug.hflip == cfg.train.final_aug.hflip == 0.0
+    # beside the small-dataset mosaic, not instead of it
+    assert cfg.train.aug.mosaic != MayakuConfig().train.aug.mosaic
+    assert {"train.aug.hflip", "train.final_aug.hflip"} <= {p for p, _, _ in changes}
+
+
+def test_classes_on_one_side_without_a_mirror_keep_the_flip(tmp_path) -> None:
+    # a fixed camera: each class on its side, at no mirrored spot
+    spots = [(1, 40, 60), (2, 320, 300), (3, 40, 200), (4, 320, 30)]
+    cfg, _ = apply_auto_config(MayakuConfig(), _boxes_at(tmp_path, spots))
+    assert cfg.train.aug.hflip == MayakuConfig().train.aug.hflip
+
+
+def test_a_flip_the_user_set_survives_side_encoding_classes(tmp_path) -> None:
+    raw = {"train": {"aug": {"hflip": 0.5}}}
+    cfg, _ = apply_auto_config(MayakuConfig.model_validate(raw), _boxes_at(tmp_path, TEETH),
+                               collect_set_paths(raw))
+    assert cfg.train.aug.hflip == 0.5 and cfg.train.final_aug.hflip == 0.0

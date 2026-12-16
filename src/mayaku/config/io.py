@@ -22,6 +22,7 @@ import yaml
 from mayaku.config.schemas import MayakuConfig
 
 __all__ = [
+    "deep_merge",
     "drop_retired",
     "dump_yaml",
     "load_yaml",
@@ -102,16 +103,16 @@ def merge_overrides(config: MayakuConfig, overrides: Mapping[str, Any]) -> Mayak
     Nested mappings reach into the training recipe too:
     ``{"train": {"aug": {"mixup": 0.1}}}`` changes that one field.
     """
-    merged = _deep_merge(config.model_dump(mode="python"), overrides)
+    merged = deep_merge(config.model_dump(mode="python"), overrides)
     return MayakuConfig.model_validate(merged)
 
 
-def _deep_merge(base: Any, override: Any) -> Any:
+def deep_merge(base: Any, override: Any) -> Any:
     """Recursive dict merge; non-mapping values in ``override`` win."""
     if isinstance(base, Mapping) and isinstance(override, Mapping):
         merged = dict(base)
         for k, v in override.items():
-            merged[k] = _deep_merge(base.get(k), v) if k in merged else v
+            merged[k] = deep_merge(base.get(k), v) if k in merged else v
         return merged
     return override
 
