@@ -31,7 +31,7 @@ from mayaku.config import parse_assignments
 from mayaku.engine.evaluation import rle
 from mayaku.inference import Detections, Predictor, from_pretrained
 from mayaku.inference.decode import Classification
-from mayaku.inference.export import TARGETS, _target
+from mayaku.inference.export import TARGETS
 from mayaku.inference.preprocess import read_bgr
 from mayaku.model import obb
 from mayaku.utils.download import (
@@ -146,30 +146,32 @@ def _predict(
             raise typer.BadParameter("a folder of images is drawn into a folder")
         if not (clip or folder) and drawn.suffix and not media.is_image(drawn):
             raise typer.BadParameter("an image is drawn into an image file or a folder")
-        require("pixelflow")
+        pf = require("pixelflow")
     runner = from_pretrained(weights, device=device)
     names = runner.class_names
     if drawn is not None and runner.sidecar.get("task") == "classify":
         raise typer.BadParameter("drawing is for detectors; a classifier writes JSON")
 
+    if drawn is not None:
+        if clip:
+            with media.video(source) as (fps, frames):
+                n = media.write_video(drawn, fps, (
+                    media.draw(pf, f, runner(f, conf), names) for f in frames))
+            typer.echo(f"{n} frames -> {drawn}")
+            return
+        (drawn.parent if drawn.suffix else drawn).mkdir(parents=True, exist_ok=True)
+        for f in files:
+            image = read_bgr(f)
+            dest = drawn if drawn.suffix else drawn / f.name    # a file, or into a folder
+            cv2.imwrite(str(dest), media.draw(pf, image, runner(image, conf), names))
+        typer.echo(str(drawn))
+        return
+    payload: Any
     if clip:
         with media.video(source) as (fps, frames):
-            if drawn is not None:
-                n = media.write_video(drawn, fps,
-                                      (media.draw(f, runner(f, conf), names) for f in frames))
-                typer.echo(f"{n} frames -> {drawn}")
-                return
-            payload: Any = {"video": str(source), "fps": round(fps, 3), "frames": [
+            payload = {"video": str(source), "fps": round(fps, 3), "frames": [
                 {"frame": i, **_payload(runner(f, conf), names)} for i, f in enumerate(frames)]}
     else:
-        if drawn is not None:
-            for f in files:
-                dest = drawn if drawn.suffix else drawn / f.name    # a file, or into a folder
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                image = read_bgr(f)
-                cv2.imwrite(str(dest), media.draw(image, runner(image, conf), names))
-            typer.echo(str(drawn))
-            return
         items = [{"image": str(f), **_payload(runner(f, conf), names)} for f in files]
         payload = items if folder else items[0]
     text = json.dumps(payload, indent=2)
@@ -199,15 +201,13 @@ def _export(
 ) -> None:
     """Export a trained model to a deployment target, sidecar embedded; the
     artifact's outputs are checked against the model before it is kept."""
-    try:        # before the weights, which may download
-        target = _target(target)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+    if target not in ("auto", *TARGETS):    # before the weights, which may download
+        raise typer.BadParameter(
+            f"unknown export target {target!r}; available: auto, {', '.join(TARGETS)}")
     path = resolve_weights(weights)
     predictor = Predictor.from_checkpoint(path, device="cpu")
-    try:
-        out = predictor.export(target, output or path.with_suffix(TARGETS[target].suffix),
-                               precision)
+    try:        # export() adds the target's extension
+        out = predictor.export(target, output or path.with_suffix(""), precision)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(str(out))

@@ -1,5 +1,5 @@
 """What `mayaku predict` reads and writes besides a single image: folders of
-images, videos, and results drawn with PixelFlow (installed on first use)."""
+images, videos, and results drawn with PixelFlow."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ import numpy.typing as npt
 
 from mayaku.data.folder import IMAGE_EXT
 from mayaku.inference.decode import Classification, Detections
-from mayaku.utils.requirements import require
 
 VIDEO_EXT = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v")
 
@@ -74,10 +73,11 @@ def write_video(path: Path, fps: float, frames: Iterable[Frame]) -> int:
     return n
 
 
-def draw(frame: Frame, dets: Detections | Classification, class_names: list[str]) -> Frame:
-    """`frame` with the detections' masks, boxes and labels drawn on it."""
+def draw(pf: Any, frame: Frame, dets: Detections | Classification,
+         class_names: list[str]) -> Frame:
+    """`frame` with the detections' masks, boxes and labels drawn on it by
+    PixelFlow (`pf`)."""
     assert isinstance(dets, Detections), "a classifier's result is not drawn"
-    pf: Any = require("pixelflow")
     shown = pf.from_mayaku(dets, labels=class_names)
     if dets.masks is not None:
         frame = pf.annotate.mask(frame, shown)

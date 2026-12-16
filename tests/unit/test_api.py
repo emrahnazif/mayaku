@@ -109,12 +109,14 @@ def test_warm_start_from_other_classes_starts_a_fresh_classifier(run, data, tmp_
     assert any("classifier re-initialised" in x for x in lines)
 
 
-def _clip(images, path, n=4):
-    """A short MP4 of the split's images."""
+@pytest.fixture(scope="module")
+def clip(data, tmp_path_factory):
+    """A 4-frame, 5 fps MP4 of the validation images."""
     import cv2
 
-    files = sorted(images.glob("*.jpg"))[:n]
+    files = sorted(data["val_images"].glob("*.jpg"))[:4]
     h, w = cv2.imread(str(files[0])).shape[:2]
+    path = tmp_path_factory.mktemp("clip") / "clip.mp4"
     video = cv2.VideoWriter(str(path), cv2.VideoWriter.fourcc(*"mp4v"), 5, (w, h))
     for f in files:
         video.write(cv2.resize(cv2.imread(str(f)), (w, h)))
@@ -123,24 +125,22 @@ def _clip(images, path, n=4):
 
 
 @pytest.mark.slow
-def test_cli_predicts_folders_and_videos_as_json(run, data, tmp_path) -> None:
+def test_cli_predicts_folders_and_videos_as_json(run, data, clip, tmp_path) -> None:
     cli, weights, images = CliRunner(), str(run["final_weights"]), data["val_images"]
     res = cli.invoke(app, ["predict", weights, str(images), "--conf", "0.01", "--device", "cpu"])
     assert res.exit_code == 0, res.output
     assert [r["image"] for r in json.loads(res.stdout)] == sorted(str(f) for f in images.glob("*.jpg"))
     out = tmp_path / "clip.json"
-    res = cli.invoke(app, ["predict", weights, str(_clip(images, tmp_path / "clip.mp4")),
-                           "--output", str(out), "--device", "cpu"])
+    res = cli.invoke(app, ["predict", weights, str(clip), "--output", str(out), "--device", "cpu"])
     assert res.exit_code == 0, res.output
     got = json.loads(out.read_text())
     assert got["fps"] == 5 and [f["frame"] for f in got["frames"]] == [0, 1, 2, 3]
-    res = cli.invoke(app, ["predict", weights, str(tmp_path / "clip.mp4"), "--output",
-                           str(tmp_path / "x.jpg")])
+    res = cli.invoke(app, ["predict", weights, str(clip), "--output", str(tmp_path / "x.jpg")])
     assert res.exit_code != 0 and "video file" in res.output
 
 
 @pytest.mark.slow
-def test_cli_draws_images_folders_and_videos(run, data, tmp_path, monkeypatch) -> None:
+def test_cli_draws_images_folders_and_videos(run, data, clip, tmp_path, monkeypatch) -> None:
     pytest.importorskip("pixelflow", minversion="0.13")
     import cv2
 
@@ -155,8 +155,8 @@ def test_cli_draws_images_folders_and_videos(run, data, tmp_path, monkeypatch) -
                             *args]).exit_code == 0
     assert sorted(f.name for f in (tmp_path / "all").iterdir()) == sorted(
         f.name for f in images.glob("*.jpg"))
-    res = cli.invoke(app, ["predict", weights, str(_clip(images, tmp_path / "clip.mp4")),
-                           "--output", str(tmp_path / "drawn.mp4"), *args])
+    res = cli.invoke(app, ["predict", weights, str(clip), "--output", str(tmp_path / "drawn.mp4"),
+                           *args])
     assert res.exit_code == 0 and res.output.startswith("4 frames"), res.output
     assert cv2.VideoCapture(str(tmp_path / "drawn.mp4")).get(cv2.CAP_PROP_FRAME_COUNT) == 4
 
@@ -174,13 +174,10 @@ def test_cli(run, data, tmp_path, monkeypatch) -> None:
                            "--images", str(data["val_images"]), "--device", "cpu"])
     assert res.exit_code == 0 and json.loads(res.output) == pytest.approx(run["metrics"])
 
-    onnx = tmp_path / "m.onnx"
-    res = cli.invoke(app, ["export", "onnx", weights, "--output", str(onnx)])
-    assert res.exit_code == 0 and onnx.exists(), res.output
     assert cli.invoke(app, ["export", "tflite", weights]).exit_code != 0
     monkeypatch.setattr("mayaku.inference.export._auto_target", lambda: "onnx")
-    res = cli.invoke(app, ["export", "auto", weights])       # next to the weights
-    assert res.exit_code == 0 and res.output.strip().endswith(".onnx"), res.output
+    res = cli.invoke(app, ["export", "auto", weights, "--output", str(tmp_path / "m")])
+    assert res.exit_code == 0 and (tmp_path / "m.onnx").exists(), res.output
 
     res = cli.invoke(app, ["train", "--annotations", data["train_annotations"],
                            "--images", str(data["train_images"]), "--set", "train.nope=1"])
