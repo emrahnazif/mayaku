@@ -85,7 +85,68 @@ The exported model contains only five operations: 1×1 and 3×3 convolutions, Re
 
 ### Running without Mayaku
 
-`from_pretrained("model.onnx")` runs the graph in its runtime and the post-processing in Python, so the Mayaku package is still required. To run an exported model from another language or an embedded system, you must implement the post-processing yourself. The reference is `mayaku/inference/decode.py`. Everything it needs, including output names, strides, box-distribution bins (`reg_max`) and thresholds, is in the embedded metadata:
+`from_pretrained("model.onnx")` runs the graph in its runtime and the post-processing in Python, so the Mayaku package is still required. To run an exported detection or segmentation model from an app, a browser or an embedded system, use the decoders Mayaku ships for C++, Swift and TypeScript. Each is a single file with no dependencies, and does the two steps around the network: it letterboxes an image into the network's input, and turns the network's outputs into boxes, scores, classes and masks in the image's pixels. Tests hold all three to the Python package: the same input to the bit, and the same detections and masks from the same outputs.
+
+| Language | File | Runtime |
+|---|---|---|
+| C++ (17) | `deploy/cpp/mayaku.h` | ONNX Runtime, OpenVINO, TensorRT |
+| Swift | `deploy/swift/Mayaku.swift` | Core ML (iOS, macOS) |
+| TypeScript | `deploy/typescript/mayaku.ts` | onnxruntime-web, Node |
+
+They are in the [repository](https://github.com/emrahnazif/mayaku/tree/main/deploy), and in every installed copy of Mayaku:
+
+```bash
+python -c "import mayaku, pathlib; print(pathlib.Path(mayaku.__file__).parent / 'deploy')"
+```
+
+A model describes itself in the metadata every export carries (below): the decoders read their canvas, class names, output names and thresholds from it. In C++ with ONNX Runtime:
+
+```cpp
+#include "mayaku.h"
+
+Ort::Session session(env, "model.onnx", Ort::SessionOptions{});
+Ort::AllocatorWithDefaultOptions allocator;
+mayaku::Model model(session.GetModelMetadata().LookupCustomMetadataMapAllocated("mayaku", allocator).get());
+
+mayaku::Letterbox lb;
+std::vector<float> x = model.input(image.data, image.rows, image.cols, 3, /*bgr=*/true, &lb);
+// run the session on x, shaped (1, 3, model.canvas_height, model.canvas_width), and map each
+// name in model.outputs to its output's data
+for (const mayaku::Detection& d : model.decode(outputs, lb))
+    printf("%s %.2f\n", model.class_names[d.label].c_str(), d.score);
+```
+
+In a browser with onnxruntime-web:
+
+```typescript
+import { Model, onnxSidecar } from "./mayaku";
+
+const bytes = new Uint8Array(await (await fetch("model.onnx")).arrayBuffer());
+const model = new Model(onnxSidecar(bytes));
+const session = await ort.InferenceSession.create(bytes);
+const { data, letterbox } = model.input(imageData.data, imageData.height, imageData.width);
+const x = new ort.Tensor("float32", data, [1, 3, model.canvasHeight, model.canvasWidth]);
+const results = await session.run({ [session.inputNames[0]]: x });
+const outputs = Object.fromEntries(model.outputs.map((n) => [n, results[n].data as Float32Array]));
+for (const d of model.decode(outputs, letterbox)) console.log(model.classNames[d.label], d.score);
+```
+
+In Swift with Core ML:
+
+```swift
+let ml = try MLModel(contentsOf: compiledURL)
+let model = try Mayaku.Model(coreML: ml)
+let (canvas, letterbox) = model.canvas(rgba, height: h, width: w)  // BGRA bytes
+let input = try MLDictionaryFeatureProvider(
+    dictionary: ["images": MLFeatureValue(pixelBuffer: model.pixelBuffer(canvas))])
+for d in try model.decode(ml.prediction(from: input), letterbox: letterbox) {
+    print(model.classNames[d.label], d.score)
+}
+```
+
+A detection's box is in the original image's pixels. For a segmentation model, its mask covers a rectangle of the image, `mask.width` × `mask.height` at (`mask.x`, `mask.y`), one byte per pixel, 1 for the object; every pixel outside the rectangle is background. Predictions use the thresholds the model was saved with (score 0.4 and NMS 0.5 by default); change them in the model's decode settings. The decoders take the outputs as float32, as Mayaku exports them.
+
+Keypoint, oriented-box and classification models are not covered by the decoders. Their reference is `mayaku/inference/decode.py`, and everything it needs, including output names, strides, box-distribution bins (`reg_max`) and thresholds, is in the embedded metadata:
 
 | Format | Where the metadata lives |
 |---|---|
@@ -103,7 +164,7 @@ meta = json.loads(next(p.value for p in onnx.load("model.onnx").metadata_props i
 print(meta["class_names"], meta["canvas_hw"], meta["outputs"], meta["decode"])
 ```
 
-A TensorRT `.engine` written by Mayaku is not a plain engine file. Strip the header before passing the bytes to `trt.Runtime.deserialize_cuda_engine`, with `mayaku.inference.export.metadata.strip_tensorrt_header(path)` or by skipping `4 + length` bytes.
+A TensorRT `.engine` written by Mayaku is not a plain engine file. Strip the header before passing the bytes to `trt.Runtime.deserialize_cuda_engine`, with `mayaku.inference.export.metadata.strip_tensorrt_header(path)` or by skipping `4 + length` bytes. In C++, `mayaku::read_engine(path, &sidecar)` returns the engine bytes and the metadata.
 
 ## int8
 

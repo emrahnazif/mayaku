@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Decoders for C++, Swift and TypeScript run exported detection and segmentation models without
+  Python: one file each, no dependencies, in `deploy/` and in the installed package
+  (`mayaku/deploy/`). They letterbox the image into the network's input and turn its outputs into
+  boxes, scores, classes and masks, the same as the Python package. See
+  [Running without Mayaku](docs/deployment/export.md#running-without-mayaku).
+
 - Auto-config no longer upscales small images more than twice: a size budget you left at its
   default is lowered to twice the training images' median side, never below 512. On the 13
   RF100-VL datasets this changes (canvas 800 to 512-768), the nano model scored the same validation

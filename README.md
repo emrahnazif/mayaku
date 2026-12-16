@@ -26,7 +26,8 @@ any runtime, including true int8 on NPUs.
   resize, so it quantizes almost end to end: everything except the final output
   projections runs in int8. Quantization-aware training is on by default.
 - **Runs and deploys everywhere.** No compiled extensions, no deformable convolutions, no
-  attention. Parity-tested exports to ONNX, Core ML, OpenVINO and TensorRT.
+  attention. Parity-tested exports to ONNX, Core ML, OpenVINO and TensorRT, and
+  single-file decoders to run them from C++, Swift and TypeScript.
 - **Detection and instance segmentation** with one API and one training loop.
 
 ## Install
@@ -182,6 +183,15 @@ mayaku export tensorrt best.pt --output model.engine   # int8
 
 Pass a file path, a PIL image or a NumPy array in OpenCV's BGR order: camera and video
 frames from `cv2.VideoCapture` go in as they are, with no conversion.
+
+### Without Python
+
+Mayaku ships one-file decoders for C++, Swift and TypeScript, with no dependencies: they
+letterbox an image into the network's input and turn its outputs into boxes, classes and masks,
+the same as the Python package. Run a detection or segmentation model in an iOS app with Core ML,
+in a browser with onnxruntime-web, or in a C++ service with ONNX Runtime, OpenVINO or TensorRT.
+They are in [`deploy/`](deploy/) and in the installed package; see
+[Running without Mayaku](https://emrah.fr/mayaku/deployment/export/#running-without-mayaku).
 
 ## Models
 
