@@ -58,7 +58,8 @@ from mayaku.inference import from_pretrained
 from mayaku.inference.decode import PREDICT
 from mayaku.model import load_pretrained
 from mayaku.model.blocks import rescale_to_init
-from mayaku.model.classify import load_backbone
+from mayaku.model.classify import HEAD_KEYS, load_backbone
+from mayaku.model.detector import CLASS_KEY
 from mayaku.tuning import apply_auto_config, collect_set_paths
 from mayaku.utils.checkpoint import (
     SIDECAR_KEY,
@@ -164,7 +165,7 @@ def train(
         run_dir = train_dir.parent if output_dir is None else Path(output_dir)
         pretrained = None
     else:
-        cfg, stem, pinned, pretrained = _resolve_model(config, weights)
+        cfg, stem, pinned, pretrained, pretrained_names = _resolve_model(config, weights)
         extra: dict[str, Any] = {}
         if size_budget is not None:
             extra["input"] = {"size_budget": size_budget}
@@ -209,6 +210,12 @@ def train(
     if state is not None and resumed["class_names"] != coco.class_names:
         raise ValueError(f"{train_annotations or train_images} is not the dataset this run "
                          "was training on")
+    if pretrained is not None and pretrained_names != coco.class_names:
+        # a classifier carries over only to the same classes: equal counts
+        # alone would start the fine-tune with another dataset's meanings
+        pretrained = {k: v for k, v in pretrained.items()
+                      if not k.startswith((CLASS_KEY, *HEAD_KEYS))}
+        log(f"[mayaku.train] classifier re-initialised for {len(coco.class_names)} classes")
 
     if cfg.train.batch % world:          # the trainer checks too; this fails before spawning
         raise ValueError(f"train.batch {cfg.train.batch} does not split over {world} GPUs; "
@@ -364,24 +371,25 @@ def _record_predict_conf(path: Path, metrics: Mapping[str, Any], log: Callable[[
 
 def _resolve_model(
     config: str | Path | MayakuConfig | None, weights: str | Path | None,
-) -> tuple[MayakuConfig, str, set[str], dict[str, Any] | None]:
-    """``(cfg, run name, user-set paths, pretrained state or None)`` from the
-    model source(s); see `train`."""
-    pretrained, ckpt_cfg, stem = None, None, "mayaku_run"
+) -> tuple[MayakuConfig, str, set[str], dict[str, Any] | None, list[str] | None]:
+    """``(cfg, run name, user-set paths, pretrained state or None, its class
+    names or None)`` from the model source(s); see `train`."""
+    pretrained, names, ckpt_cfg, stem = None, None, None, "mayaku_run"
     if weights is not None:
         path = resolve_weights(weights)
-        _, ckpt_cfg, pretrained = read_deploy_checkpoint(path)
+        sidecar, ckpt_cfg, pretrained = read_deploy_checkpoint(path)
+        names = sidecar.get("class_names")
         stem = path.stem
     if isinstance(config, MayakuConfig):
         # the fields set on it are the user's; a recipe given whole is all set
-        return config, stem, collect_set_paths(config.model_dump(exclude_unset=True)), pretrained
+        return config, stem, collect_set_paths(config.model_dump(exclude_unset=True)), pretrained, names
     if config is not None:
         raw, cfg = read_yaml(config)
-        return cfg, Path(config).stem, collect_set_paths(raw), pretrained
+        return cfg, Path(config).stem, collect_set_paths(raw), pretrained, names
     if ckpt_cfg is None:
-        return MayakuConfig(), stem, set(), None
+        return MayakuConfig(), stem, set(), None, None
     # The checkpoint defines the network; the data and this run define the rest.
-    return MayakuConfig(model=ckpt_cfg.model.architecture()), stem, set(), pretrained
+    return MayakuConfig(model=ckpt_cfg.model.architecture()), stem, set(), pretrained, names
 
 
 @dataclasses.dataclass
@@ -434,9 +442,7 @@ def _run_job(job: _Job, log: Callable[[str], None] = print) -> None:
         info = load_backbone(model, job.pretrained)
         log("[mayaku.train] backbone warm-started" + ("" if info["head"] else ", head fresh"))
     elif job.pretrained is not None:
-        info = load_pretrained(model, job.pretrained)
-        if info["reinitialised"]:
-            log(f"[mayaku.train] classifier re-initialised for {model.nc} classes")
+        load_pretrained(model, job.pretrained)
     if job.pretrained is not None and cfg.train.rescale_pretrained:
         n = rescale_to_init(model, cfg.train.rescale_pretrained)
         log(f"[mayaku.train] {n} pretrained convs lifted to {cfg.train.rescale_pretrained:g}x "

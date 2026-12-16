@@ -79,16 +79,31 @@ def test_resume_continues_the_run(run, data, tmp_path) -> None:
 
 @pytest.mark.slow
 def test_warm_start_takes_the_architecture_from_the_checkpoint(run, data, tmp_path) -> None:
+    lines: list[str] = []
     out = mayaku.train(**{**data, "val_annotations": None, "val_images": None},
                        weights=run["final_weights"], output_dir=tmp_path, size_budget=96,
                        num_epochs=1, overrides={k: v for k, v in FAST.items() if k != "model"},
-                       device="cpu", log=lambda *_: None)
+                       device="cpu", log=lines.append)
     assert out["metrics"] is None and out["final_weights"].name == "last.pt"
+    assert not any("classifier re-initialised" in x for x in lines)   # the same classes
     _, cfg, _ = read_deploy_checkpoint(out["final_weights"])
     # a float base (qat=False) still fine-tunes quantization-aware;
     # the fine-tune recipe was applied
     assert cfg.model.qat is True
     assert cfg.train.assigner_warmup == 0
+
+
+@pytest.mark.slow
+def test_warm_start_from_other_classes_starts_a_fresh_classifier(run, data, tmp_path) -> None:
+    ckpt = torch.load(run["final_weights"], weights_only=False)
+    ckpt["mayaku"]["class_names"] = ["x0", "x1", "x2", "x3"]   # same count, other classes
+    other = tmp_path / "other.pt"
+    torch.save(ckpt, other)
+    lines: list[str] = []
+    mayaku.train(**{**data, "val_annotations": None, "val_images": None}, weights=other,
+                 output_dir=tmp_path, size_budget=96, num_epochs=1, overrides=FAST,
+                 device="cpu", log=lines.append)
+    assert any("classifier re-initialised" in x for x in lines)
 
 
 @pytest.mark.slow

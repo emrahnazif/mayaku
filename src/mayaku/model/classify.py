@@ -76,6 +76,9 @@ def logits(preds):
     return preds[0].float().mean((2, 3))
 
 
+HEAD_KEYS = ("hidden.", "logits.")
+
+
 def load_backbone(model, state):
     """Warm-start a classifier: the backbone from any mayaku checkpoint of the
     same tier (a detector's or a classifier's), all of it or fail; the head
@@ -87,7 +90,7 @@ def load_backbone(model, state):
     wrong = [k for k, v in back.items() if k not in own or own[k].shape != v.shape]
     assert not missing and not wrong, \
         "backbone does not fit this tier: %s" % (missing[:4] + wrong[:4])
-    head = {k: v for k, v in state.items() if k.startswith(("hidden.", "logits."))}
+    head = {k: v for k, v in state.items() if k.startswith(HEAD_KEYS)}
     fits = bool(head) and all(k in own and own[k].shape == v.shape for k, v in head.items())
     model.load_state_dict({**back, **(head if fits else {})}, strict=False)
     return {"head": fits}

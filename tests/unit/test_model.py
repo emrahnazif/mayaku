@@ -180,6 +180,12 @@ def test_load_pretrained_reinitialises_only_the_classifier() -> None:
     assert torch.equal(target.head.box[0].weight, base.head.box[0].weight)
     with pytest.raises(AssertionError, match="does not fit"):
         load_pretrained(Detector(dataclasses.replace(TINY, neck=(16, 16, 32)), 3), base.state_dict())
+    # a state without its classifier (another dataset's classes) leaves it fresh
+    target, base = Detector(TINY, 3), Detector(TINY, 3)
+    init = target.head.cls[0].weight.clone()
+    load_pretrained(target, {k: v for k, v in base.state_dict().items() if not k.startswith("head.cls.")})
+    assert torch.equal(target.head.cls[0].weight, init)
+    assert torch.equal(target.head.box[0].weight, base.head.box[0].weight)
 
 
 def test_global_context_starts_as_the_plain_pyramid_and_sees_the_whole_map() -> None:

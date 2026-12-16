@@ -138,7 +138,8 @@ def split_outputs(preds, seg=False, kpt=0, obb=False):
 # the angle readout are detachable, so their keys (`aux.`, `head.ang`) may
 # exist on either side alone; a model trained quantization-aware carries
 # activation observers (`.act_fq.`) a plain one lacks; and the classifier
-# (`head.cls.`) depends on the class count. Auxiliary weights of another
+# (`head.cls.`) belongs to the classes: a warm start leaves it out for other
+# classes and re-initialises it for another count. Auxiliary weights of another
 # shape (a checkpoint built with another `aux_arm` or width) start fresh too.
 AUX_KEY, QAT_KEY, CLASS_KEY, ANG_KEY = "aux.", ".act_fq.", "head.cls.", "head.ang"
 
@@ -163,12 +164,12 @@ def _load(model, state, optional, reinit_classes):
 
 def load_pretrained(model, state):
     """Warm-start `model` from pretrained weights of the same tier: the
-    classifier is re-initialised when the class count changes, and the
-    auxiliary branch, the angle readout and QAT observers may be present on
-    either side alone.
+    classifier is re-initialised when the class count changes or the state
+    leaves it out, and the auxiliary branch, the angle readout and QAT
+    observers may be present on either side alone.
     Anything else that fails to match (another tier) raises. Returns
     {"reinitialised", "missing", "unexpected"} key lists."""
-    return _load(model, state, lambda k: k.startswith((AUX_KEY, ANG_KEY)) or QAT_KEY in k,
+    return _load(model, state, lambda k: k.startswith((AUX_KEY, ANG_KEY, CLASS_KEY)) or QAT_KEY in k,
                  reinit_classes=True)
 
 

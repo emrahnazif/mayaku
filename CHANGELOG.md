@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fine-tuning from weights trained on other classes starts a fresh classifier. The pretrained
+  classifier was kept whenever the class count happened to match, so a fine-tune began with
+  another dataset's class meanings. It now carries over only for the same class names.
+
 - int8 Core ML models from 800×800 up run on the Neural Engine again. Their skip connections were
   quantized for TensorRT's sake, and with them the Neural Engine compiler failed, so Core ML
   quietly ran the whole model on the CPU and took 40 s or more to load it. The skips now stay
