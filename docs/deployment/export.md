@@ -35,15 +35,15 @@ det = predictor("photo.jpg")
 |---|---|---|---|
 | `onnx` | `.onnx` | `fp32`, `int8` | onnxruntime: CPU, or CUDA with `onnxruntime-gpu` |
 | `coreml` | `.mlpackage` | `fp16`, `fp32`, `int8` | Apple devices: Neural Engine, GPU, CPU |
-| `openvino` | `.xml` + `.bin` | `fp32`, `fp16`, `int8` | Intel CPUs, integrated GPUs, NPUs |
-| `tensorrt` | `.engine` | `fp16`, `int8`, `fp32` | NVIDIA GPUs |
+| `openvino` | `.xml` + `.bin` | `int8`, `fp32`, `fp16` | Intel CPUs, integrated GPUs, NPUs |
+| `tensorrt` | `.engine` | `int8`, `fp16`, `fp32` | NVIDIA GPUs |
 
 Each target's runtime is installed the first time it is needed (see [Installation](/docs/installation.md)).
 
-Choose a precision with `--precision`:
+A model that can't run the `int8` default (see [int8](#int8)) is exported at the target's next precision, `fp16` for TensorRT and `fp32` for OpenVINO, with a warning that says why. Choose a precision with `--precision`:
 
 ```bash
-mayaku export tensorrt best.pt --precision int8 --output model_int8.engine
+mayaku export tensorrt best.pt --precision fp16 --output model_fp16.engine
 ```
 
 Without `--output`, the file is written next to the checkpoint with the target's extension: `runs/exp/train/best.pt` becomes `runs/exp/train/best.onnx`.
@@ -110,7 +110,8 @@ mayaku export tensorrt best.pt --precision int8 --output model_int8.engine
 mayaku export coreml   best.pt --precision int8 --output model_int8.mlpackage
 ```
 
-- A model trained with `model.qat: false` can't export int8. It fails with `int8 needs a quantization-aware model (train it with model.qat)`.
+- int8 is the default for OpenVINO and TensorRT.
+- A model trained with `model.qat: false` can't export int8. Asking for it fails with `int8 needs a quantization-aware model (train it with model.qat)`; the OpenVINO and TensorRT defaults fall back to float instead.
 - During training, the log line `int8 vs float -0.3 AP` reports the expected accuracy cost on the whole validation split, and `best.pt` is chosen on the lower of the fp32 and int8 scores. To measure it exactly, run `mayaku eval` on the int8 file.
 - **TensorRT int8** needs symmetric activation ranges, the default (`model.qat_activations: symmetric`). Models trained with `affine`, and QAT checkpoints from before this setting existed, fail with `TensorRT runs int8 with symmetric activation ranges only`.
 - **Core ML int8** needs iOS 17 / macOS 14 or newer. On Apple chips before the A17 Pro and M4 it runs, but is not faster than fp16.

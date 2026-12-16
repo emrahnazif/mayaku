@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- OpenVINO and TensorRT exports are int8 by default. A model that can't run int8 (trained without
+  `model.qat`, or with affine ranges for TensorRT) is exported as before, at fp32 for OpenVINO and
+  fp16 for TensorRT, with a warning that says why. Street nano seg, 2000 validation images:
+  OpenVINO int8 43.63 box / 35.47 mask AP against fp32 43.60 / 35.46; TensorRT int8 (RTX 3090)
+  43.28 / 35.38 against fp16 43.58 / 35.42. A float model asked for TensorRT int8 is now told it
+  needs quantization-aware training, not that it was trained affine.
+
 - A `Predictor` on a CUDA GPU runs as CUDA graphs, recorded on first use, as TensorRT artifacts
   already did; a box model also picks its candidates inside the graph. On an RTX 3090 at
   800×800: deepfruits nano fine-tune 8.9 → 3.9 ms per image, street nano seg 14.0 → 9.1 ms. An

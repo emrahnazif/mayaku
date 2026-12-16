@@ -187,7 +187,7 @@ Use one of the four target names.
 
 ### `onnx exports fp32, int8, not fp16` (and similar)
 
-Each target supports certain precisions: ONNX `fp32`/`int8`, Core ML `fp16`/`fp32`/`int8`, OpenVINO `fp32`/`fp16`/`int8`, TensorRT `fp16`/`int8`/`fp32`.
+Each target supports certain precisions: ONNX `fp32`/`int8`, Core ML `fp16`/`fp32`/`int8`, OpenVINO `int8`/`fp32`/`fp16`, TensorRT `int8`/`fp16`/`fp32`.
 
 ### `int8 needs a quantization-aware model (train it with model.qat)`
 

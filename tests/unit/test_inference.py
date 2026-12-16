@@ -5,6 +5,7 @@ host decode the evaluator uses."""
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import sys
 import warnings
@@ -25,11 +26,11 @@ from mayaku.inference.decode import (
     host_side,
     predict_decode,
 )
-from mayaku.inference.export import TARGETS, _with_suffix, export, open_session
+from mayaku.inference.export import TARGETS, _int8_blocker, _with_suffix, export, open_session
 from mayaku.inference.export.metadata import embed_sidecar, read_sidecar, strip_tensorrt_header
 from mayaku.inference.predictor import _Eager
 from mayaku.inference.preprocess import letterbox_batch
-from mayaku.model.quant import qdq_export
+from mayaku.model.quant import observers, qdq_export
 from mayaku.utils.checkpoint import build_sidecar, check_sidecar, save_checkpoint
 
 from ._coco_fixture import fixture
@@ -371,6 +372,25 @@ def test_export_refuses_what_a_target_or_model_cannot_do(predictor, tmp_path) ->
     plain = {**predictor.sidecar, "quant": {**predictor.sidecar["quant"], "qat": False}}
     with pytest.raises(ValueError, match="quantization-aware"):
         export(predictor.model, plain, "onnx", tmp_path / "m.onnx", "int8")
+
+
+def test_openvino_and_tensorrt_export_int8_by_default(predictor, tmp_path) -> None:
+    """int8 is their default; a model that cannot run it exports at the
+    next precision, with a warning that says why."""
+    plain = {**predictor.sidecar, "quant": {**predictor.sidecar["quant"], "qat": False}}
+    affine = copy.deepcopy(predictor.model)
+    for o in observers(affine):
+        o.symmetric = False
+    assert _int8_blocker(predictor.model, predictor.sidecar, "tensorrt") is None
+    assert "quantization-aware" in _int8_blocker(predictor.model, plain, "openvino")
+    assert "symmetric" in _int8_blocker(affine, predictor.sidecar, "tensorrt")
+    assert _int8_blocker(affine, predictor.sidecar, "openvino") is None
+    _runtime("openvino")
+    path = predictor.export("openvino", tmp_path / "m.xml")
+    assert read_sidecar(path, "openvino")["export"]["precision"] == "int8"
+    with pytest.warns(UserWarning, match="exporting openvino as fp32: int8 needs"):
+        path = export(predictor.model, plain, "openvino", tmp_path / "f.xml")
+    assert read_sidecar(path, "openvino")["export"]["precision"] == "fp32"
 
 
 def test_export_adds_the_target_extension(tmp_path) -> None:

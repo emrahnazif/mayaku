@@ -19,8 +19,11 @@ runtime works on this host) and `Session(path, outputs, precision, device)`.
 |----------|--------------|------------------------------|------------------|
 | onnx     | `.onnx`      | fp32, int8                   | onnxruntime      |
 | coreml   | `.mlpackage` | fp16, fp32, int8             | Core ML (macOS)  |
-| openvino | `.xml`       | fp32, fp16, int8             | OpenVINO         |
-| tensorrt | `.engine`    | fp16, fp32                   | TensorRT (CUDA)  |
+| openvino | `.xml`       | int8, fp32, fp16             | OpenVINO         |
+| tensorrt | `.engine`    | int8, fp16, fp32             | TensorRT (CUDA)  |
+
+A model that cannot run a default int8 (`_int8_blocker`) exports at the
+target's next precision instead.
 
 int8 needs a quantization-aware model and is the network it was trained as:
 every conv's input quantized with its observed range, weights per channel;
@@ -34,6 +37,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import math
+import warnings
 from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
@@ -44,7 +48,7 @@ import torch
 from mayaku.inference.export.metadata import RUNTIME, SUFFIX_TO_TARGET, target_from_suffix
 from mayaku.inference.preprocess import Canvases, network_input
 from mayaku.model import Detector
-from mayaku.model.quant import deploy_mode
+from mayaku.model.quant import activation_scheme, deploy_mode
 from mayaku.utils.requirements import require
 
 __all__ = ["TARGETS", "Target", "export", "open_session"]
@@ -94,22 +98,38 @@ _TOLERANCE = {"fp32": 1e-3, "fp16": 1e-2, "int8": 2e-1}
 _PARITY_DEVICE = {"coreml": "auto"}
 
 
+def _int8_blocker(model: Detector, sidecar: Mapping[str, Any], target: str) -> str | None:
+    """Why `model` cannot run int8 on `target`, or None when it can."""
+    if not sidecar["quant"]["qat"]:
+        return "int8 needs a quantization-aware model (train it with model.qat)"
+    if target == "tensorrt" and activation_scheme(model) != "symmetric":   # no zero point
+        return ("TensorRT runs int8 with symmetric activation ranges only; this model was "
+                "trained affine (train with model.qat_activations=symmetric)")
+    return None
+
+
 def export(model: Detector, sidecar: Mapping[str, Any], target: str, path: str | Path,
            precision: str | None = None) -> Path:
     """Write `model` (a trained `Detector`, left untouched) as a `target`
     artifact at `path` with `sidecar` embedded (the target's extension is
-    added when `path` has none); `precision` defaults to the target's first;
-    returns the path written. Raises if the artifact's raw maps disagree with the Torch
+    added when `path` has none); `precision` defaults to the target's first,
+    or its second when that is int8 and the model cannot run it (with a
+    warning); returns the path written. Raises if the artifact's raw maps disagree with the Torch
     model's. Parity is skipped, with the artifact still written, only where
     its runtime cannot run on this host (Core ML off macOS)."""
     if target not in TARGETS:
         raise ValueError(f"unknown export target {target!r}; available: {', '.join(TARGETS)}")
     t = TARGETS[target]
-    precision = precision or t.precisions[0]
+    if precision is None:
+        precision = t.precisions[0]
+        if precision == "int8" and (blocker := _int8_blocker(model, sidecar, target)):
+            precision = t.precisions[1]
+            # stacklevel: the caller of `Predictor.export`
+            warnings.warn(f"exporting {target} as {precision}: {blocker}", stacklevel=3)
     if precision not in t.precisions:
         raise ValueError(f"{target} exports {', '.join(t.precisions)}, not {precision}")
-    if precision == "int8" and not sidecar["quant"]["qat"]:
-        raise ValueError("int8 needs a quantization-aware model (train it with model.qat)")
+    if precision == "int8" and (blocker := _int8_blocker(model, sidecar, target)):
+        raise ValueError(blocker)
     path, canvas = _with_suffix(Path(path), target), tuple(sidecar["canvas_hw"])
     m = model.for_deploy().cpu()
     sidecar = {**sidecar, "export": {"target": target, "precision": precision}}

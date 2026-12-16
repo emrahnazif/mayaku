@@ -174,7 +174,7 @@ TensorRT, Mayaku compiles to int8 everywhere except the final output projections
 Models train quantization-aware by default.
 
 ```bash
-mayaku export tensorrt best.pt --precision int8 --output model.engine
+mayaku export tensorrt best.pt --output model.engine   # int8
 ```
 
 ### Images in
