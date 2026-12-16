@@ -110,7 +110,7 @@ def test_warm_start_from_other_classes_starts_a_fresh_classifier(run, data, tmp_
 
 
 @pytest.mark.slow
-def test_cli(run, data, tmp_path) -> None:
+def test_cli(run, data, tmp_path, monkeypatch) -> None:
     cli, weights = CliRunner(), str(run["final_weights"])
     image = str(data["val_images"] / "000.jpg")
     res = cli.invoke(app, ["predict", weights, image, "--conf", "0.01", "--device", "cpu"])
@@ -126,6 +126,9 @@ def test_cli(run, data, tmp_path) -> None:
     res = cli.invoke(app, ["export", "onnx", weights, "--output", str(onnx)])
     assert res.exit_code == 0 and onnx.exists(), res.output
     assert cli.invoke(app, ["export", "tflite", weights]).exit_code != 0
+    monkeypatch.setattr("mayaku.inference.export._auto_target", lambda: "onnx")
+    res = cli.invoke(app, ["export", "auto", weights])       # next to the weights
+    assert res.exit_code == 0 and res.output.strip().endswith(".onnx"), res.output
 
     res = cli.invoke(app, ["train", "--annotations", data["train_annotations"],
                            "--images", str(data["train_images"]), "--set", "train.nope=1"])

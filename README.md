@@ -85,6 +85,7 @@ mayaku train --weights mayaku-n-det \
   --annotations data/train/_annotations.coco.json --images data/train \
   --val-annotations data/valid/_annotations.coco.json --val-images data/valid
 mayaku predict runs/mayaku-n-det/train/best.pt photo.jpg
+mayaku export auto runs/mayaku-n-det/train/best.pt   # the fastest format for this machine
 mayaku export onnx runs/mayaku-n-det/train/best.pt --output model.onnx
 ```
 

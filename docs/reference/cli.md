@@ -107,7 +107,7 @@ mayaku export TARGET WEIGHTS [--output FILE] [--precision P]
 
 | Argument / option | Meaning |
 |---|---|
-| `TARGET` | `onnx`, `coreml`, `openvino` or `tensorrt`. |
+| `TARGET` | `onnx`, `coreml`, `openvino` or `tensorrt`, or `auto` for the fastest on this machine (TensorRT with an NVIDIA GPU, Core ML on a Mac, OpenVINO on another x86-64 CPU, else ONNX). |
 | `WEIGHTS` | Checkpoint or hosted model name. An exported file can't be exported again. |
 | `--output FILE` | Output path. Default: next to the checkpoint, with the target's extension (`.onnx`, `.mlpackage`, `.xml`, `.engine`). |
 | `--precision P` | `fp32`, `fp16` or `int8`, as the target supports. Default: `int8` for OpenVINO and TensorRT (float for a model that can't run int8, with a warning), `fp32` for ONNX, `fp16` for Core ML. |

@@ -40,6 +40,12 @@ det = predictor("photo.jpg")
 
 Each target's runtime is installed the first time it is needed (see [Installation](/docs/installation.md)).
 
+`auto` picks the fastest target for the machine the export runs on: `tensorrt` with an NVIDIA GPU, `coreml` on a Mac, `openvino` on another x86-64 CPU, and `onnx` otherwise. Export on the machine that will run the model:
+
+```bash
+mayaku export auto best.pt
+```
+
 A model that can't run the `int8` default (see [int8](#int8)) is exported at the target's next precision, `fp16` for TensorRT and `fp32` for OpenVINO, with a warning that says why. Choose a precision with `--precision`:
 
 ```bash

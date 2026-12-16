@@ -393,6 +393,20 @@ def test_openvino_and_tensorrt_export_int8_by_default(predictor, tmp_path) -> No
     assert read_sidecar(path, "openvino")["export"]["precision"] == "fp32"
 
 
+@pytest.mark.parametrize(("cuda", "system", "machine", "want"), [
+    ("12.4", "Linux", "x86_64", "tensorrt"), ("12.4", "Linux", "aarch64", "tensorrt"),
+    (None, "Darwin", "arm64", "coreml"), (None, "Linux", "x86_64", "openvino"),
+    (None, "Windows", "AMD64", "openvino"), (None, "Linux", "aarch64", "onnx")])
+def test_auto_target_is_this_machines_fastest(monkeypatch, cuda, system, machine, want) -> None:
+    from mayaku.inference import export as ex
+
+    monkeypatch.setattr(torch.version, "cuda", cuda)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda is not None)
+    monkeypatch.setattr("platform.system", lambda: system)
+    monkeypatch.setattr("platform.machine", lambda: machine)
+    assert ex._target("auto") == want
+
+
 def test_export_adds_the_target_extension(tmp_path) -> None:
     """A name without the target's extension still gives a file that loads
     back by its suffix."""

@@ -22,8 +22,9 @@ runtime works on this host) and `Session(path, outputs, precision, device)`.
 | openvino | `.xml`       | int8, fp32, fp16             | OpenVINO         |
 | tensorrt | `.engine`    | int8, fp16, fp32             | TensorRT (CUDA)  |
 
-A model that cannot run a default int8 (`_int8_blocker`) exports at the
-target's next precision instead.
+The target "auto" is the fastest of these for the machine it runs on
+(`_auto_target`). A model that cannot run a default int8 (`_int8_blocker`)
+exports at the target's next precision instead.
 
 int8 needs a quantization-aware model and is the network it was trained as:
 every conv's input quantized with its observed range, weights per channel;
@@ -37,6 +38,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import math
+import platform
 import warnings
 from collections.abc import Mapping
 from pathlib import Path
@@ -98,6 +100,25 @@ _TOLERANCE = {"fp32": 1e-3, "fp16": 1e-2, "int8": 2e-1}
 _PARITY_DEVICE = {"coreml": "auto"}
 
 
+def _auto_target() -> str:
+    """The fastest target for this machine: TensorRT with an NVIDIA GPU, Core
+    ML on a Mac, OpenVINO on another x86-64 CPU, else ONNX."""
+    for target in ("tensorrt", "coreml"):
+        if TARGETS[target].module.runnable():
+            return target
+    return "openvino" if platform.machine().lower() in ("x86_64", "amd64") else "onnx"
+
+
+def _target(name: str) -> str:
+    """A key of `TARGETS`: "auto" is this machine's (`_auto_target`); an
+    unknown name raises."""
+    if name == "auto":
+        return _auto_target()
+    if name not in TARGETS:
+        raise ValueError(f"unknown export target {name!r}; available: auto, {', '.join(TARGETS)}")
+    return name
+
+
 def _int8_blocker(model: Detector, sidecar: Mapping[str, Any], target: str) -> str | None:
     """Why `model` cannot run int8 on `target`, or None when it can."""
     if not sidecar["quant"]["qat"]:
@@ -112,13 +133,13 @@ def export(model: Detector, sidecar: Mapping[str, Any], target: str, path: str |
            precision: str | None = None) -> Path:
     """Write `model` (a trained `Detector`, left untouched) as a `target`
     artifact at `path` with `sidecar` embedded (the target's extension is
-    added when `path` has none); `precision` defaults to the target's first,
+    added when `path` has none); `target` "auto" is the fastest for this
+    machine; `precision` defaults to the target's first,
     or its second when that is int8 and the model cannot run it (with a
     warning); returns the path written. Raises if the artifact's raw maps disagree with the Torch
     model's. Parity is skipped, with the artifact still written, only where
     its runtime cannot run on this host (Core ML off macOS)."""
-    if target not in TARGETS:
-        raise ValueError(f"unknown export target {target!r}; available: {', '.join(TARGETS)}")
+    target = _target(target)
     t = TARGETS[target]
     if precision is None:
         precision = t.precisions[0]
@@ -133,7 +154,7 @@ def export(model: Detector, sidecar: Mapping[str, Any], target: str, path: str |
     path, canvas = _with_suffix(Path(path), target), tuple(sidecar["canvas_hw"])
     m = model.for_deploy().cpu()
     sidecar = {**sidecar, "export": {"target": target, "precision": precision}}
-    if target != "tensorrt" or torch.cuda.is_available():   # else `write` explains
+    if target != "tensorrt" or t.module.runnable():   # else `write` explains
         require(RUNTIME[target])
     t.module.write(m, path, canvas, precision, sidecar)
     if not t.module.runnable():

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `mayaku export auto` (and `export("auto")`) picks the fastest format for the machine it runs on:
+  TensorRT with an NVIDIA GPU, Core ML on a Mac, OpenVINO on another x86-64 CPU, ONNX otherwise.
+
 - OpenVINO and TensorRT exports are int8 by default. A model that can't run int8 (trained without
   `model.qat`, or with affine ranges for TensorRT) is exported as before, at fp32 for OpenVINO and
   fp16 for TensorRT, with a warning that says why. Street nano seg, 2000 validation images:

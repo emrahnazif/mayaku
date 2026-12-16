@@ -43,7 +43,8 @@ _WORKSPACE = 1 << 30
 
 
 def runnable() -> bool:
-    return torch.cuda.is_available()
+    """An NVIDIA GPU (a ROCm torch reports AMD GPUs as CUDA too)."""
+    return bool(torch.version.cuda) and torch.cuda.is_available()
 
 
 def write(model: Detector, path: Path, canvas: tuple[int, int], precision: str,
@@ -52,7 +53,7 @@ def write(model: Detector, path: Path, canvas: tuple[int, int], precision: str,
     the model; a larger fixed batch for throughput)."""
     import tensorrt as trt
 
-    if not torch.cuda.is_available():
+    if not runnable():
         raise RuntimeError("building a TensorRT engine needs a CUDA GPU")
     int8 = precision == "int8"
     strongly_typed = int(trt.__version__.split(".")[0]) >= 11
