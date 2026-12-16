@@ -5,13 +5,24 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 
-from mayaku.inference.decode import Classification, Detections, decode_sidecar, predict_decode
+from mayaku.inference.decode import (
+    Classification,
+    Detections,
+    decode_sidecar,
+    detections_from_candidates,
+    predict_decode,
+    sidecar_decode,
+)
+from mayaku.inference.graph import GraphSession
 from mayaku.inference.preprocess import Canvases, ImageInput, letterbox_batch
 from mayaku.utils.checkpoint import check_sidecar
+
+if TYPE_CHECKING:
+    from mayaku.inference.export import Session
 
 
 class Runner:
@@ -22,12 +33,16 @@ class Runner:
     A call decodes for an application with the sidecar's "predict" block,
     stated once as a warning; `decode="eval"` gives its evaluation decode,
     the one COCO AP is measured with (AP computed from predictions is lower:
-    they leave out the low scores AP counts). A subclass
-    supplies `_forward`: (B, H, W, 3) uint8 BGR canvases (`letterbox_batch`)
-    -> the raw maps in `sidecar["outputs"]` order."""
+    they leave out the low scores AP counts). The network runs in a session
+    (`mayaku.inference.export.Session`): (B, H, W, 3) uint8 BGR canvases
+    (`letterbox_batch`) -> the raw maps in `sidecar["outputs"]` order."""
 
-    def __init__(self, sidecar: Mapping[str, Any], source: str):
+    def __init__(self, sidecar: Mapping[str, Any], source: str, session: Session):
         self.sidecar = dict(check_sidecar(sidecar, source))
+        self._session = session
+        if session.input_hw != self.canvas:
+            raise ValueError(f"{source}: graph input {session.input_hw} disagrees with the "
+                             f"sidecar canvas {self.canvas}")
 
     @property
     def canvas(self) -> tuple[int, int]:
@@ -36,14 +51,6 @@ class Runner:
     @property
     def class_names(self) -> list[str]:
         return list(self.sidecar["class_names"])
-
-    def _forward(self, x: Canvases) -> list[torch.Tensor]:
-        raise NotImplementedError
-
-    def _canvases(self, n: int) -> Canvases | None:
-        """Where `n` images are letterboxed: a runtime's own input buffer, or
-        None for a new array."""
-        return None
 
     def __call__(self, image: ImageInput, conf: float | None = None,
                  decode: str = "predict") -> Detections | Classification:
@@ -70,12 +77,38 @@ class Runner:
             warnings.warn(f"predictions use conf {d.conf:g}, NMS IoU {d.iou:g}"
                           f"{', multi-label' if d.multi_label else ''}; decode=\"eval\" gives the "
                           "COCO-AP decode", stacklevel=3)
-        x, metas = letterbox_batch(images, self.canvas, self._canvases(len(images)))
+        x, metas = letterbox_batch(images, self.canvas, self._session.canvases(len(images)))
         with torch.no_grad():
             return self._decode(x, metas, conf, encode_mask, decode)
 
     def _decode(self, x: Canvases, metas: list[dict[str, Any]], conf: float | None,
                 encode_mask: Callable[..., list[Any]] | None, mode: str
                 ) -> list[Detections] | list[Classification]:
-        """Letterboxed canvases -> their decoded results (`decode_sidecar`)."""
-        return decode_sidecar(self._forward(x), metas, self.sidecar, conf, encode_mask, mode)
+        """Letterboxed canvases -> their decoded results. A CUDA graph session
+        selects a box-only detector's candidates itself, chunk by chunk
+        (`GraphSession.candidates`); anything else decodes the whole batch's
+        maps at once (`decode_sidecar`), as its masks decode together."""
+        s = self.sidecar
+        if (s.get("task") == "classify" or s["mask"] or s["keypoints"] or s.get("obb")
+                or not isinstance(self._session, GraphSession)):
+            return decode_sidecar(self._forward(x), metas, s, conf, encode_mask, mode)
+        d, out = sidecar_decode(s, mode, conf), []
+        for i, part in self._chunks(x):
+            rows = self._session.candidates(part, len(self.class_names), s["decode"]["reg_max"],
+                                            d.topk, d.multi_label)
+            out += detections_from_candidates(rows[:len(part)], metas[i:i + len(part)], d)
+        return out
+
+    def _chunks(self, x: Canvases) -> list[tuple[int, Canvases]]:
+        """(offset, canvases) pieces of `x` of the session's batch size."""
+        step = self._session.batch or len(x)
+        return [(i, x[i:i + step]) for i in range(0, len(x), step)]
+
+    def _forward(self, x: Canvases) -> list[torch.Tensor]:
+        """BGR canvases -> the maps, run in chunks of the session's batch size."""
+        parts = [p for _, p in self._chunks(x)]
+        if len(parts) == 1:
+            return self._session(parts[0])
+        # a session hands back its own buffers, overwritten by the next run
+        runs = [[m.clone() for m in self._session(p)] for p in parts]
+        return [torch.cat(m) for m in zip(*runs, strict=True)]

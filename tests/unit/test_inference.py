@@ -27,6 +27,7 @@ from mayaku.inference.decode import (
 )
 from mayaku.inference.export import TARGETS, _with_suffix, export, open_session
 from mayaku.inference.export.metadata import embed_sidecar, read_sidecar, strip_tensorrt_header
+from mayaku.inference.predictor import _Eager
 from mayaku.inference.preprocess import letterbox_batch
 from mayaku.model.quant import qdq_export
 from mayaku.utils.checkpoint import build_sidecar, check_sidecar, save_checkpoint
@@ -98,8 +99,8 @@ def test_prediction_decodes_with_the_predict_block(run, predictor) -> None:
         for g in predictor.batch(files, decode="eval"):
             assert (g.scores >= sc["decode"]["conf"]).all()
     x, metas = letterbox_batch(files, predictor.canvas)
-    want = decode_sidecar(predictor._forward(x), metas, sc, None, None, "predict")
-    loose = decode(predictor._forward(x), metas, len(predictor.class_names), sc["decode"]["reg_max"],
+    want = decode_sidecar(predictor._session(x), metas, sc, None, None, "predict")
+    loose = decode(predictor._session(x), metas, len(predictor.class_names), sc["decode"]["reg_max"],
                    seg=True, kpt=3, d=dataclasses.replace(PREDICT, iou=0.7))
     for g, w, wide in zip(predictor.batch(files), want, loose, strict=True):
         assert torch.equal(g.boxes, w.boxes) and torch.equal(g.labels, w.labels)
@@ -192,7 +193,7 @@ def test_onnx_export_embeds_the_sidecar_and_runs_the_same(run, predictor, onnx_p
     a = ArtifactPredictor(onnx_path, "cpu")
     assert a.canvas == predictor.canvas and a.class_names == ds.coco.class_names
     x, _ = letterbox_batch(files, predictor.canvas)
-    for gm, wm in zip(a._forward(x), predictor._forward(x), strict=True):
+    for gm, wm in zip(a._session(x[:1]), predictor._session(x[:1]), strict=True):
         assert torch.allclose(gm, wm.cpu(), atol=1e-3)
     # decoded: confident detections have their twins. Near the threshold, or
     # tied in NMS, a 1e-4 difference in the maps may legitimately flip one;
@@ -283,13 +284,9 @@ def test_every_target_exports_and_runs(run, predictor, tmp_path, target, precisi
         assert not all(torch.equal(f, o) for f, o in zip(first, other, strict=True))
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("precision", ["fp16", "int8"])
-def test_tensorrt_box_candidates_decode_as_the_maps_do(run, tmp_path, precision) -> None:
-    """A box-only TensorRT artifact selects its box candidates inside the CUDA
-    graph (`Session.candidates`); it gives the detections the map decode gives."""
-    _runtime("tensorrt")
-    from mayaku.inference.runner import Runner
+@pytest.fixture(scope="module")
+def boxes(run, tmp_path_factory):
+    """The run's checkpoint without its mask and keypoint heads: a box model."""
     from mayaku.model import load_weights
     from mayaku.utils.checkpoint import read_deploy_checkpoint
 
@@ -298,18 +295,51 @@ def test_tensorrt_box_candidates_decode_as_the_maps_do(run, tmp_path, precision)
                                                                         "keypoints": None})})
     model = cfg.model.build(tuple(sidecar["canvas_hw"]))
     load_weights(model, state)
-    save_checkpoint(model, tmp_path / "boxes.pt", build_sidecar(cfg, sidecar["class_names"], model))
-    path = Predictor.from_checkpoint(tmp_path / "boxes.pt", "cpu").export(
-        "tensorrt", tmp_path / "boxes.engine", precision)
-    a = ArtifactPredictor(path, "cuda")
-    x, metas = letterbox_batch(run[2], a.canvas)
+    with torch.no_grad():   # fewer candidates than the top-k, so no tie decides which it keeps
+        for c in model.head.cls:
+            c.bias.sub_(4)
+    path = tmp_path_factory.mktemp("boxes") / "boxes.pt"
+    save_checkpoint(model, path, build_sidecar(cfg, sidecar["class_names"], model))
+    return path
+
+
+def _assert_decodes_as_the_maps(runner, maps, files) -> None:
+    """`runner` gives the detections the map decode (`decode_sidecar`) gives
+    on the maps of `maps`, image by image, a box model's candidates selected
+    on the GPU included."""
+    x, metas = letterbox_batch(files, runner.canvas)
     for mode in ("predict", "eval"):
-        want = Runner._decode(a, x, metas, None, None, mode)
-        got = a._decode(x, metas, None, None, mode)
+        with torch.no_grad():
+            want = [decode_sidecar(maps(x[i:i + 1]), metas[i:i + 1], runner.sidecar, None, None,
+                                   mode)[0] for i in range(len(x))]
+            got = runner._decode(x, metas, None, None, mode)
         for g, w in zip(got, want, strict=True):
             assert torch.equal(g.labels, w.labels)
             assert torch.allclose(g.boxes, w.boxes, atol=1e-3)
             assert torch.allclose(g.scores, w.scores, atol=1e-5)
+            if w.masks is not None:
+                assert torch.equal(g.masks, w.masks) and torch.equal(g.keypoints, w.keypoints)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("precision", ["fp16", "int8"])
+def test_tensorrt_box_candidates_decode_as_the_maps_do(run, boxes, tmp_path, precision) -> None:
+    """A box-only TensorRT artifact selects its box candidates inside the CUDA
+    graph (`GraphSession.candidates`); it gives the detections the map decode gives."""
+    _runtime("tensorrt")
+    path = Predictor.from_checkpoint(boxes, "cpu").export("tensorrt", tmp_path / "boxes.engine",
+                                                          precision)
+    a = ArtifactPredictor(path, "cuda")
+    _assert_decodes_as_the_maps(a, a._session, run[2])
+
+
+@pytest.mark.cuda
+def test_a_cuda_predictor_runs_as_cuda_graphs_with_the_eager_results(run, boxes) -> None:
+    """On CUDA the Predictor runs an image at a time as CUDA graphs; it gives
+    what the eager model, image by image, and the map decode give."""
+    for ckpt in (run[1], boxes):
+        p = Predictor.from_checkpoint(ckpt, "cuda")
+        _assert_decodes_as_the_maps(p, _Eager(p.model, p.canvas, p.device), run[2])
 
 
 def test_int8_onnx_stores_int8_and_runs_as_int8(predictor, onnx_path, tmp_path) -> None:

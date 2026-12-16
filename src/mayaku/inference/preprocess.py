@@ -107,7 +107,7 @@ def planar(canvases: Canvases) -> npt.NDArray[np.float32]:
 
 def planar_tensor(px: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
     """`planar` for a uint8 BGR canvas tensor already on its device, into
-    `out` when given (a TensorRT engine's input buffer). Contiguous: a
+    `out` when given (a CUDA graph's input buffer, `GraphSession`). Contiguous: a
     channels-last result would run other conv kernels, with other rounding."""
     if out is None:
         b, h, w, _ = px.shape

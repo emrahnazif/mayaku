@@ -141,14 +141,17 @@ def _with_suffix(path: Path, target: str) -> Path:
 class Session(Protocol):
     """What every target's runtime session offers (`open_session`)."""
 
-    input_hw: tuple[int, ...]
-    batch: int | None
+    @property
+    def input_hw(self) -> tuple[int, ...]: ...
+
+    @property
+    def batch(self) -> int | None: ...
 
     def __call__(self, x: Canvases) -> list[torch.Tensor]: ...
 
     def canvases(self, n: int) -> Canvases | None:
         """Its own input buffer for `n` images, to letterbox straight into
-        (TensorRT's pinned upload buffer), or None."""
+        (`GraphSession`'s pinned upload buffer), or None."""
 
 
 def open_session(path: Path, sidecar: Mapping[str, Any], device: str = "auto") -> Session:

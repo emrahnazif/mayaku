@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A `Predictor` on a CUDA GPU runs as CUDA graphs, recorded on first use, as TensorRT artifacts
+  already did; a box model also picks its candidates inside the graph. On an RTX 3090 at
+  800×800: deepfruits nano fine-tune 8.9 → 3.9 ms per image, street nano seg 14.0 → 9.1 ms. An
+  image gives the same detections as before. `batch` now runs on CUDA an image at a time, so it
+  gives exactly what single calls give; a batched forward used to pick other TF32 kernels and
+  differ in the last digits (street nano seg, 2000 validation images: segm AP 35.44 → 35.46,
+  evaluation time unchanged).
+
 - Mask and keypoint decoding on the CPU is faster: the decode reads the mask kernels and keypoint
   offsets at the kept detections only instead of flattening every anchor, and the frames of a
   batch that share a size share one set of mask resize tables. Street nano seg on a 1920×1080
