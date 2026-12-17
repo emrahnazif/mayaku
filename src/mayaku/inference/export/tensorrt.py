@@ -40,6 +40,7 @@ QUANT_SKIPS = True    # quantized skips let TensorRT fuse each add into its conv
 
 
 _WORKSPACE = 1 << 30
+_AUX_STREAMS = 4
 
 
 def runnable() -> bool:
@@ -70,6 +71,10 @@ def write(model: Detector, path: Path, canvas: tuple[int, int], precision: str,
             raise RuntimeError(f"TensorRT could not parse the ONNX graph:\n{errors}")
     config = builder.create_builder_config()
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, _WORKSPACE)
+    # one frame's independent branches (the head's class and box towers, the
+    # levels) run side by side on auxiliary streams: at batch 1 a nano layer
+    # fills a fraction of the GPU, so overlapping them cuts its latency
+    config.max_aux_streams = _AUX_STREAMS
     # the layer timings, kept per GPU and TensorRT version, make a rebuild fast
     cache = _timing_cache_path(trt.__version__)
     config.set_timing_cache(config.create_timing_cache(

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Faster TensorRT and OpenVINO inference, with the same detections. TensorRT engines run one
+  image's independent branches side by side (4 auxiliary streams): street nano int8, end to end
+  per image, RTX 3090 1.78 to 1.61 ms, street medium 2.44 to 2.26 ms. An OpenVINO artifact
+  takes the letterboxed image as bytes and converts it inside the compiled model instead of in
+  numpy; int8 outputs are bit-identical and the `.xml` on disk is unchanged. Street nano int8
+  on 1,000 street validation images, graded on an RTX 3060 and an i5-12400F: 1.84 to 1.70 ms
+  (TensorRT) and 15.5 to 13.8 ms (OpenVINO), AP unchanged (51.24 and 51.94). Rebuild TensorRT
+  engines to get the streams.
+
 - Decoders for C++, Swift and TypeScript run exported detection and segmentation models without
   Python: one file each, no dependencies, in `deploy/` and in the installed package
   (`mayaku/deploy/`). They letterbox the image into the network's input and turn its outputs into

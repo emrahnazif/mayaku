@@ -16,7 +16,7 @@ import torch
 
 from mayaku.inference.export.metadata import SIDECAR_KEY, sidecar_blob
 from mayaku.inference.export.onnx import onnx_graph
-from mayaku.inference.preprocess import Canvases, planar
+from mayaku.inference.preprocess import Canvases
 from mayaku.model import Detector
 
 PRECISIONS = ("int8", "fp32", "fp16")
@@ -40,22 +40,45 @@ def write(model: Detector, path: Path, canvas: tuple[int, int], precision: str,
 
 class Session:
     """The OpenVINO CPU plugin; fp32 and int8 artifacts run at fp32 inference
-    precision (some CPUs would otherwise pick bf16)."""
+    precision (some CPUs would otherwise pick bf16).
+
+    The letterboxed BGR bytes are the compiled model's input: the channel
+    reversal, the float conversion and the division by 255 are OpenVINO
+    pre-processing steps compiled in front of the first layer, instead of a
+    float copy made by numpy (four bytes per value) on every call. The IR on
+    disk is unchanged and still takes the float RGB planes any other
+    OpenVINO program feeds it. The input buffer is the request's own memory,
+    which the letterbox fills in place (`canvases`), and the maps are views of
+    its output tensors, valid until the next call."""
 
     def __init__(self, path: Path, outputs: list[str], precision: str, device: str = "auto"):
+        import numpy as np
         import openvino as ov
+        from openvino.preprocess import ColorFormat, PrePostProcessor
 
         core = ov.Core()
+        model = core.read_model(str(path))
+        b, _, h, w = (int(d) for d in model.input(0).get_shape())
+        ppp = PrePostProcessor(model)
+        ppp.input().tensor().set_element_type(ov.Type.u8).set_layout(ov.Layout("NHWC")) \
+            .set_color_format(ColorFormat.BGR)
+        ppp.input().model().set_layout(ov.Layout("NCHW"))
+        ppp.input().preprocess().convert_element_type(ov.Type.f32) \
+            .convert_color(ColorFormat.RGB).scale(255.0)
         config = {} if precision == "fp16" else {"INFERENCE_PRECISION_HINT": "f32"}
-        self._compiled = core.compile_model(core.read_model(str(path)), "CPU", config)
-        inp = self._compiled.inputs[0]
-        self._ports = [self._compiled.output(n) for n in outputs]
-        self.input_hw = tuple(inp.get_shape())[-2:]
-        self.batch = int(inp.get_shape()[0])
+        compiled = core.compile_model(ppp.build(), "CPU", config)
+        self.input_hw, self.batch = (h, w), b
+        self._request = compiled.create_infer_request()
+        self._canvas = np.zeros((b, h, w, 3), np.uint8)
+        self._request.set_input_tensor(ov.Tensor(self._canvas, shared_memory=True))
+        self._maps = [torch.from_numpy(self._request.get_tensor(compiled.output(n)).data)
+                      for n in outputs]
 
     def canvases(self, n: int) -> Canvases | None:
-        return None        # the host conversion reads any array
+        return self._canvas if n == self.batch else None
 
     def __call__(self, x: Canvases) -> list[torch.Tensor]:
-        res = self._compiled([planar(x)])
-        return [torch.from_numpy(res[p]) for p in self._ports]
+        if x.ctypes.data != self._canvas.ctypes.data:
+            self._canvas[:len(x)] = x
+        self._request.infer()
+        return self._maps
