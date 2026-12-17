@@ -30,6 +30,7 @@
 import Foundation
 
 #if canImport(CoreML)
+import Accelerate
 import CoreML
 #endif
 
@@ -422,9 +423,49 @@ extension Mayaku.Model {
             guard let array = prediction.featureValue(for: name)?.multiArrayValue else {
                 throw Mayaku.Failure.missingOutput(name)
             }
-            outputs[name] = MLShapedArray<Float>(converting: array).scalars
+            outputs[name] = Mayaku.floats(array)
         }
         return try decode(outputs, letterbox: letterbox)
+    }
+}
+
+extension Mayaku {
+    /// A Core ML output's values as contiguous float32, row by row: Core ML
+    /// pads rows (strides past the shape), and a float16 or int8 export
+    /// gives float16. A plane at a time: `MLShapedArray(converting:)` goes
+    /// element by element, 63-425 ms for a nano model's outputs on an M1
+    /// Max, against 0.2-2 ms.
+    static func floats(_ array: MLMultiArray) -> [Float] {
+        let shape = array.shape.map(\.intValue), strides = array.strides.map(\.intValue)
+        let rank = shape.count, type = array.dataType
+        guard rank >= 2, strides[rank - 1] == 1, type == .float16 || type == .float32 else {
+            return MLShapedArray<Float>(converting: array).scalars
+        }
+        let h = shape[rank - 2], w = shape[rank - 1], size = type == .float16 ? 2 : 4
+        let planes = shape.dropLast(2).reduce(1, *)
+        return [Float](unsafeUninitializedCapacity: planes * h * w) { buffer, count in
+            let dst = UnsafeMutableRawBufferPointer(buffer)
+            array.withUnsafeBytes { src in
+                for p in 0..<planes {
+                    var at = 0, rest = p  // the plane's first element
+                    for d in stride(from: rank - 3, through: 0, by: -1) {
+                        at += rest % shape[d] * strides[d]
+                        rest /= shape[d]
+                    }
+                    var from = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: src.baseAddress! + at * size),
+                                             height: vImagePixelCount(h), width: vImagePixelCount(w),
+                                             rowBytes: strides[rank - 2] * size)
+                    var to = vImage_Buffer(data: dst.baseAddress! + p * h * w * 4, height: vImagePixelCount(h),
+                                           width: vImagePixelCount(w), rowBytes: w * 4)
+                    if type == .float16 {
+                        vImageConvert_Planar16FtoPlanarF(&from, &to, vImage_Flags(kvImageNoFlags))
+                    } else {
+                        vImageCopyBuffer(&from, &to, 4, vImage_Flags(kvImageNoFlags))
+                    }
+                }
+            }
+            count = planes * h * w
+        }
     }
 }
 #endif
