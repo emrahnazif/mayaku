@@ -29,6 +29,9 @@ class GraphSession:
         self._input = torch.empty((batch, 3, *input_hw), device=device)
         self._uploaded = torch.cuda.Event()      # recorded after each upload
         self._pending = False
+        # canvas rows on the device that may differ from the padding: the
+        # whole canvas until an upload says otherwise (`_upload`'s `span`)
+        self._dirty = (0, input_hw[0])
         # the recorded graphs and what they write: None for the maps, a decode
         # key for its candidates
         self._graphs: dict[Any, tuple[torch.cuda.CUDAGraph, Any]] = {}
@@ -51,12 +54,12 @@ class GraphSession:
         return cast(list[torch.Tensor], self._replay(None, self._maps))
 
     def candidates(self, x: Canvases, nc: int, reg_max: int, k: int,
-                   multi_label: bool) -> torch.Tensor:
+                   multi_label: bool, span: tuple[int, int] | None = None) -> torch.Tensor:
         """The (batch, k, 6) `box_candidates` of `x`, in pinned host memory
         that the next call overwrites: the candidate selection and the copy
         back run in the graph too, so the host waits once and receives k rows
-        per image instead of the maps."""
-        self._upload(x)
+        per image instead of the maps. `span` is as `_upload` takes it."""
+        self._upload(x, span)
         key = (nc, reg_max, k, multi_label)
         if key not in self._rows:     # the rows' shape, from one eager pass
             shape = box_candidates(self._maps(), nc, reg_max, k, multi_label).shape
@@ -74,13 +77,18 @@ class GraphSession:
         planar_tensor(self._pixels, out=self._input)
         return self._run()
 
-    def _upload(self, x: Canvases) -> None:
+    def _upload(self, x: Canvases, span: tuple[int, int] | None = None) -> None:
         """Send `x` to the GPU. No sync after it: work on the maps is ordered
-        after it on this stream."""
+        after it on this stream. Given `span` (top, bottom), the canvas rows
+        outside it are padding, and only the rows inside it or the last
+        upload's span are sent."""
         if x.ctypes.data != self._host.data_ptr():
             self._wait()
             self._host.numpy()[:len(x)] = x
-        self._pixels.copy_(self._host, non_blocking=True)
+        span = span or (0, self.input_hw[0])
+        top, bottom = min(span[0], self._dirty[0]), max(span[1], self._dirty[1])
+        self._pixels[:, top:bottom].copy_(self._host[:, top:bottom], non_blocking=True)
+        self._dirty = span
         self._uploaded.record(torch.cuda.current_stream(self._device))
         self._pending = True
 

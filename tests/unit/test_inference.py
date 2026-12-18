@@ -10,6 +10,7 @@ import dataclasses
 import sys
 import warnings
 
+import numpy as np
 import pytest
 import torch
 from torchvision.ops import box_iou
@@ -304,6 +305,13 @@ def boxes(run, tmp_path_factory):
     return path
 
 
+def _canonical(d):
+    """`d` sorted by score, then label, then box: one order for detections
+    whatever order equal scores came in."""
+    order = torch.from_numpy(np.lexsort([*d.boxes.T.flip(0).numpy(), d.labels.numpy(), -d.scores.numpy()]))
+    return dataclasses.replace(d, boxes=d.boxes[order], scores=d.scores[order], labels=d.labels[order])
+
+
 def _assert_decodes_as_the_maps(runner, maps, files) -> None:
     """`runner` gives the detections the map decode (`decode_sidecar`) gives
     on the maps of `maps`, image by image, a box model's candidates selected
@@ -315,6 +323,8 @@ def _assert_decodes_as_the_maps(runner, maps, files) -> None:
                                    mode)[0] for i in range(len(x))]
             got = runner._decode(x, metas, None, None, mode)
         for g, w in zip(got, want, strict=True):
+            if w.masks is None:     # equal scores come in no set order (fp16 ties them often)
+                g, w = _canonical(g), _canonical(w)
             assert torch.equal(g.labels, w.labels)
             assert torch.allclose(g.boxes, w.boxes, atol=1e-3)
             assert torch.allclose(g.scores, w.scores, atol=1e-5)

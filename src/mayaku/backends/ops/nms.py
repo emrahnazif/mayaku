@@ -17,12 +17,14 @@ same type as scores")``. Promoting both to ``float32`` is cheap.
 
 from __future__ import annotations
 
+import numpy as np
+import numpy.typing as npt
 import torch
 from torch import Tensor
 from torchvision.ops import batched_nms as _tv_batched_nms
 from torchvision.ops import nms as _tv_nms
 
-__all__ = ["batched_nms", "nms"]
+__all__ = ["batched_nms", "batched_nms_numpy", "nms"]
 
 
 def nms(boxes: Tensor, scores: Tensor, iou_threshold: float) -> Tensor:
@@ -114,3 +116,25 @@ def _batched_nms_fallback(
     offsets = idxs.to(boxes) * (max_coord + 1)
     shifted = boxes + offsets[:, None]
     return _nms_fallback(shifted, scores, iou_threshold)
+
+
+def batched_nms_numpy(boxes: npt.NDArray[np.float32], labels: npt.NDArray[np.float32],
+                      iou_threshold: float, max_det: int) -> npt.NDArray[np.int64]:
+    """`batched_nms` for a few score-sorted numpy rows on the host, without
+    torch's per-call overhead: the kept indices, at most `max_det`. Builds
+    the full pairwise IoU matrix, so keep it to tens of rows."""
+    x1, y1, x2, y2 = boxes.T
+    area = (x2 - x1) * (y2 - y1)
+    w = (np.minimum(x2[:, None], x2) - np.maximum(x1[:, None], x1)).clip(0)
+    h = (np.minimum(y2[:, None], y2) - np.maximum(y1[:, None], y1)).clip(0)
+    inter = w * h
+    sup = (labels[:, None] == labels) & (inter > iou_threshold * (area[:, None] + area - inter))
+    gone = np.zeros(len(boxes), bool)
+    keep = []
+    for i in range(len(boxes)):
+        if not gone[i]:
+            keep.append(i)
+            if len(keep) == max_det:
+                break
+            gone |= sup[i]
+    return np.array(keep, np.int64)

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
+from mayaku.data.geometry import fitted
 from mayaku.inference.decode import (
     Classification,
     Detections,
@@ -95,7 +96,7 @@ class Runner:
         d, out = sidecar_decode(s, mode, conf), []
         for i, part in self._chunks(x):
             rows = self._session.candidates(part, len(self.class_names), s["decode"]["reg_max"],
-                                            d.topk, d.multi_label)
+                                            d.topk, d.multi_label, _content_rows(metas[i:i + len(part)]))
             out += detections_from_candidates(rows[:len(part)], metas[i:i + len(part)], d)
         return out
 
@@ -112,3 +113,10 @@ class Runner:
         # a session hands back its own buffers, overwritten by the next run
         runs = [[m.clone() for m in self._session(p)] for p in parts]
         return [torch.cat(m) for m in zip(*runs, strict=True)]
+
+
+def _content_rows(metas: Sequence[dict[str, Any]]) -> tuple[int, int]:
+    """The canvas rows (top, bottom) that hold the letterboxed images of
+    `metas`; every other row is padding."""
+    spans = [(m["pad"][1], m["pad"][1] + fitted(m["shape"], m["ratio"])[0]) for m in metas]
+    return min(t for t, _ in spans), max(b for _, b in spans)

@@ -14,15 +14,16 @@ import dataclasses
 import itertools
 import math
 
+import numpy as np
 import torch
 
-from mayaku.backends.ops.nms import batched_nms
+from mayaku.backends.ops.nms import batched_nms, batched_nms_numpy
 from mayaku.data.geometry import unletterbox
 from mayaku.model import kpt as kptlib
 from mayaku.model import mask as masklib
 from mayaku.model import obb as obblib
 from mayaku.model.blocks import STRIDES
-from mayaku.model.box import anchor_grid, at_anchors, decode_boxes, flatten_head
+from mayaku.model.box import anchor_grid, at_anchors, decode_boxes, flatten_head, flatten_levels
 from mayaku.model.detector import split_outputs
 
 __all__ = ["DEPLOY", "PREDICT", "Classification", "Decode", "Detections", "PredictDecode", "decode",
@@ -190,23 +191,35 @@ def box_candidates(preds, nc, reg_max, k, multi_label):
     """A detection head's maps -> (B, k, 6) [x1, y1, x2, y2, logit, class] in
     canvas pixels: each image's k best (anchor, class) pairs, or with
     `multi_label` False its k best anchors with their best class, before any
-    score threshold. Fixed shapes and no host sync, so a CUDA graph can record
-    it (`mayaku.inference.export.tensorrt.Session.candidates`); thresholding
+    score threshold and in no particular order. Fixed shapes and no host sync,
+    so a CUDA graph can record it (`GraphSession.candidates`); thresholding
     the rows afterwards keeps what `postprocess` keeps, the top k of those
-    above it. On the CPU with many classes the top-k over every pair costs
-    more than `postprocess`'s threshold-first selection."""
-    cls, dist, shapes = flatten_head(preds[:2 * len(STRIDES)], nc, reg_max, contiguous=False)
-    points, stride = anchor_grid(shapes, STRIDES, device=cls.device, dtype=cls.dtype)
+    above it. The class scores are read in their (class, anchor) layout and
+    the box bins only at the selected anchors (`at_anchors`). On the CPU with many classes
+    the top-k over every pair costs more than `postprocess`'s
+    threshold-first selection."""
+    cls_maps = preds[0:2 * len(STRIDES):2]
+    shapes = [tuple(m.shape[2:]) for m in cls_maps]
+    points, stride = anchor_grid(shapes, STRIDES, device=cls_maps[0].device, dtype=cls_maps[0].dtype)
+    flat = flatten_levels(cls_maps, nc).mT                              # (B, nc, N), no copy
+    b, n = flat.shape[0], flat.shape[2]
     if multi_label:
-        top, idx = cls.flatten(1).topk(min(k, cls[0].numel()))
-        anchor, lab = idx // nc, idx % nc
+        top, idx = flat.flatten(1).topk(min(k, nc * n), sorted=False)
+        anchor, lab = idx % n, idx // n
     else:
-        best, labs = cls.max(2)
-        top, anchor = best.topk(min(k, best.shape[1]))
+        best, labs = flat.max(1)
+        top, anchor = best.topk(min(k, n), sorted=False)
         lab = labs.gather(1, anchor)
-    rows = dist.gather(1, anchor[..., None].expand(-1, -1, dist.shape[2]))
+    img = torch.arange(b, device=anchor.device)[:, None].expand_as(anchor).flatten()
+    rows = at_anchors(preds[1:2 * len(STRIDES):2], img, anchor.flatten()).view(b, anchor.shape[1], -1)
     box = decode_boxes(rows, points[anchor], stride[anchor], reg_max)
     return torch.cat((box, top[..., None], lab[..., None].to(box.dtype)), 2)
+
+
+# Up to this many rows above the threshold, the NMS runs in numpy
+# (`batched_nms_numpy`, whose operations cost a microsecond where torch's
+# cost ten); more go through torchvision's.
+NUMPY_NMS_ROWS = 64
 
 
 def detections_from_candidates(candidates, metas, d):
@@ -216,12 +229,18 @@ def detections_from_candidates(candidates, metas, d):
     CPU after a `Session.candidates`."""
     out = []
     for c, meta in zip(candidates, metas, strict=True):
-        c = c[:int((c[:, 4] > d.floor).sum())]       # the rows come sorted by score
-        labels = c[:, 5].long()
-        keep = batched_nms(c[:, :4], c[:, 4], labels, d.iou)[:d.max_det]
+        c = c.cpu().numpy()
+        c = c[c[:, 4] > d.floor]
+        c = c[np.argsort(-c[:, 4], kind="stable")]
+        if len(c) <= NUMPY_NMS_ROWS:
+            keep = batched_nms_numpy(c[:, :4], c[:, 5], d.iou, d.max_det)
+        else:
+            t = torch.from_numpy(c)
+            keep = batched_nms(t[:, :4], t[:, 4], t[:, 5].long(), d.iou)[:d.max_det].numpy()
         c = c[keep]
-        out.append(Detections(unletterbox(c[:, :4], meta["ratio"], meta["pad"], meta["shape"]),
-                              c[:, 4].sigmoid(), labels[keep]))
+        out.append(Detections(torch.from_numpy(unletterbox(c[:, :4], meta["ratio"], meta["pad"], meta["shape"])),
+                              torch.from_numpy(1 / (1 + np.exp(-c[:, 4]))),
+                              torch.from_numpy(c[:, 5].astype(np.int64))))
     return out
 
 
