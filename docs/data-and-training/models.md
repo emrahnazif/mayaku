@@ -29,6 +29,7 @@ mayaku download --list
 
 | Name | Size | Task | Status |
 |---|---|---|---|
+| `mayaku-tinya-det` | tinya | Object detection | released |
 | `mayaku-n-det` | nano | Object detection | released |
 | `mayaku-n-seg` | nano | Instance segmentation | released |
 | `mayaku-m-det` | medium | Object detection | released |
@@ -40,11 +41,11 @@ No keypoint, oriented-box or classification models are hosted; those tasks are e
 
 ## Ready-to-use models
 
-A ready-to-use model's name is a base model's name plus what it is made for, except `mayaku-tinya-det`, which has no base model.
+A ready-to-use model's name is a base model's name plus what it is made for. `pva` is person, vehicle, animal.
 
 | Made for | Models | Details |
 |---|---|---|
-| People, vehicles and animals on microcontrollers, 3 classes | `mayaku-tinya-det` | [README](https://github.com/emrahnazif/mayaku#tinya) |
+| People, vehicles and animals on microcontrollers, 3 classes | `mayaku-tinya-det-pva` | [README](https://github.com/emrahnazif/mayaku#tinya) |
 | Road and street scenes, dashcam to aerial, 22 classes | `mayaku-n-det-street`, `mayaku-n-seg-street`, `mayaku-m-det-street`, `mayaku-m-seg-street` | [Street models](/docs/ready-to-use/street.md) |
 
 ### Street models
@@ -57,7 +58,7 @@ All sizes share one architecture and differ in width and depth. Larger is more a
 
 | Size | `model.tier` | Parameters | Compute at 640×640 | Pretrained |
 |---|---|---|---|---|
-| tinya | `tinya` | 1.0 M | 1.25 GMACs | yes, 3 classes |
+| tinya | `tinya` | 1.0 M | 1.25 GMACs | yes |
 | nano | `n` | 5.2 M | 6.7 GMACs | yes |
 | small | `s` | 13.9 M | 19.7 GMACs | no |
 | medium | `m` | 32.4 M | 46.3 GMACs | yes |

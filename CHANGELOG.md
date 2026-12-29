@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- New model size `tinya` (`model.tier: tinya`), 1.0M parameters, for microcontrollers, and its
-  first model `mayaku-tinya-det`: person, vehicle and animal, 33.9 AP on COCO val2017 (those
-  three classes) at 480. On an ESP32-S3 at 192×256 the network takes 105 ms per frame.
+- New model size `tinya` (`model.tier: tinya`), 1.0M parameters, for microcontrollers. Two models:
+  `mayaku-tinya-det`, pretrained on Objects365, to fine-tune on your own classes, and
+  `mayaku-tinya-det-pva`, ready to use for person, vehicle and animal: 33.9 AP on COCO val2017
+  (those three classes) at 480. On an ESP32-S3 at 192×256 its network takes 105 ms per frame.
 
 - Faster box-model inference on a CUDA GPU (TensorRT or a CUDA `Predictor`), with the same
   detections. RTX 3060, TensorRT int8, COCO val2017 images, end to end per image: nano at 800

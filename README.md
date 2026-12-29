@@ -96,7 +96,7 @@ Finished models for one kind of scene: download by name and predict.
 
 | Made for | Models | Details |
 |---|---|---|
-| People, vehicles and animals on microcontrollers, 3 classes | `mayaku-tinya-det` | [Tinya](#tinya) |
+| People, vehicles and animals on microcontrollers, 3 classes | `mayaku-tinya-det-pva` | [Tinya](#tinya) |
 | Road and street scenes, dashcam to aerial, 22 classes | `mayaku-n-det-street`, `mayaku-n-seg-street`, `mayaku-m-det-street`, `mayaku-m-seg-street` | [Street models](https://emrah.fr/mayaku/ready-to-use/street/) |
 
 ### Street
@@ -123,7 +123,7 @@ the street medium scores 56.8 box AP and 45.5 mask AP, the nano 43.9 and 35.2.
 
 ### Tinya
 
-`mayaku-tinya-det` finds people, vehicles and animals with **1.0M parameters**, small enough for
+`mayaku-tinya-det-pva` finds people, vehicles and animals with **1.0M parameters**, small enough for
 a microcontroller. Vehicles are road vehicles (bicycle to truck); animals are mammals and birds.
 Accuracy is box AP@[.50:.95] on COCO val2017 with its labels merged into the three classes; speed
 is the int8 network on an ESP32-S3 (ESP-DL, both cores):
@@ -142,7 +142,14 @@ On an RTX 3060 at 480×480 it takes **0.84 ms** end to end (TensorRT int8), 0.26
 network.
 
 ```python
-predictor = from_pretrained("mayaku-tinya-det")
+predictor = from_pretrained("mayaku-tinya-det-pva")
+```
+
+For your own classes, fine-tune the base model `mayaku-tinya-det`, pretrained on Objects365. Set a
+small input size, because the default of 800 is meant for the larger models:
+
+```bash
+mayaku train --weights mayaku-tinya-det --size-budget 480 ...
 ```
 
 Mayaku exports it to ONNX; Espressif's ESP-PPQ converts that file for the ESP32.
@@ -239,6 +246,7 @@ segmentation train from COCO JSON.
 
 | Name | Task | Params | GMACs (640) | Status |
 |---|---|---:|---:|---|
+| `mayaku-tinya-det` | detection, for microcontrollers | 1.0M | 1.25 | released |
 | `mayaku-n-det` | detection | 5.2M | 6.7 | released |
 | `mayaku-n-seg` | detection + instance masks | 5.3M | 7.1 | released |
 | `mayaku-m-det` | detection | 32.4M | 46.3 | released |

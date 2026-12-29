@@ -104,6 +104,7 @@ Base models:
 
 | Name | Task | Params | GMACs (640) | Status |
 |---|---|---:|---:|---|
+| `mayaku-tinya-det` | detection, for microcontrollers | 1.0M | 1.25 | released |
 | `mayaku-n-det` | detection | 5.2M | 6.7 | released |
 | `mayaku-n-seg` | detection + instance masks | 5.3M | 7.1 | released |
 | `mayaku-m-det` | detection | 32.4M | 46.3 | released |
@@ -113,7 +114,7 @@ Ready-to-use models:
 
 | Made for | Models | Details |
 |---|---|---|
-| People, vehicles and animals on microcontrollers, 3 classes | `mayaku-tinya-det` | [README](https://github.com/emrahnazif/mayaku#tinya) |
+| People, vehicles and animals on microcontrollers, 3 classes | `mayaku-tinya-det-pva` | [README](https://github.com/emrahnazif/mayaku#tinya) |
 | Road and street scenes, dashcam to aerial, 22 classes | `mayaku-n-det-street`, `mayaku-n-seg-street`, `mayaku-m-det-street`, `mayaku-m-seg-street` | [Street models](/docs/ready-to-use/street.md) |
 
 Pass a name and Mayaku downloads the weights the first time.
