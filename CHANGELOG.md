@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v3.2.0: Tinya, faster inference, decoders without Python
 
 - New model size `tinya` (`model.tier: tinya`), 1.0M parameters, for microcontrollers. Two models:
   `mayaku-tinya-det`, pretrained on Objects365, to fine-tune on your own classes, and
