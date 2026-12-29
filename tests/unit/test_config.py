@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from pydantic import ValidationError
@@ -18,6 +19,7 @@ from mayaku.config import (
     merge_overrides,
     to_yaml_string,
 )
+from mayaku.config.schemas import TierName
 from mayaku.data import DEFAULT_AUG
 from mayaku.engine.trainer import BASE
 from mayaku.model import TIERS
@@ -32,7 +34,7 @@ def test_defaults() -> None:
     assert c.auto_config.enabled
 
 
-@pytest.mark.parametrize("tier", ["n", "s", "m", "l"])
+@pytest.mark.parametrize("tier", get_args(TierName))
 def test_qat_is_on_by_default_on_every_tier_and_explicit_wins(tier) -> None:
     assert ModelConfig(tier=tier).qat is True
     assert ModelConfig(tier=tier, qat=None).qat is True       # older configs say null
@@ -46,6 +48,10 @@ def test_build_makes_the_described_detector(tier, qat) -> None:
     assert ModelConfig(tier=tier, qat=qat).build(640, num_classes=5).nc == 5
     with pytest.raises(ValueError, match="num_classes"):
         ModelConfig(tier=tier, qat=qat).build(640)
+
+
+def test_every_tier_has_a_config_name() -> None:
+    assert set(get_args(TierName)) == set(TIERS)
 
 
 def test_to_tier_carries_the_heads() -> None:

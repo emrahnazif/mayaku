@@ -76,9 +76,9 @@ On the 10 classes both have (person, bicycle, motorcycle, car, truck, bus, train
 |---|---:|---:|---:|---:|
 | **street medium** | 32.4 M | **65.3** | 57.1 | 5.36 ms |
 | RF-DETR large | 33.9 M | 56.3 | **61.8** | 5.42 ms |
-| YOLO26l | 26.3 M | 53.2 | 60.4 | 4.19 ms |
+| YOLO26l | 24.8 M | 53.2 | 60.4 | 4.19 ms |
 | **street nano** | 5.2 M | 52.2 | 51.2 | 1.49 ms |
-| YOLO26n | 2.6 M | 34.1 | 48.6 | |
+| YOLO26n | 2.4 M | 34.1 | 48.6 | |
 
 Each model wins on its own ground. On street scenes, street medium leads RF-DETR large by 9 AP and wins every shared class, and street nano, at a fifth of its parameters, is within 1 AP of YOLO26l. On COCO's own images and labels, the COCO models lead: the street models never saw a COCO label, and part of the gap is how COCO's annotators drew their boxes. The clearest difference is from above: on drone and aerial images, YOLO26l scores 3 to 9 AP and RF-DETR large 6 to 17, where street medium scores 23 to 25.
 

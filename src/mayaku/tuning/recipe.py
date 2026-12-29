@@ -104,7 +104,7 @@ FINETUNE_FINAL_FRAC: Final = 0.2
 # Tiers that fine-tune with AdamW at ADAMW_LR / (4 + classes), the fit
 # Ultralytics' automatic optimizer choice uses; the rest keep the recipe's SGD.
 # Measured paired on small datasets: nano gains about half an AP from AdamW
-# (44 datasets), medium loses about as much (24); s and l are unmeasured.
+# (44 datasets), medium loses about as much (24); tinya, s and l are unmeasured.
 ADAMW_TIERS: Final = frozenset({"n"})
 ADAMW_LR: Final = 0.01
 

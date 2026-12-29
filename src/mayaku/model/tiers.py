@@ -1,8 +1,8 @@
-"""The architecture family: one frozen `Tier` per size, n / s / m / l."""
+"""The architecture family: one frozen `Tier` per size, tinya / n / s / m / l."""
 
 import dataclasses
 
-from mayaku.model.blocks import STRIDES
+from mayaku.model.blocks import STRIDES, per_level
 
 
 @dataclasses.dataclass(frozen=True)
@@ -15,7 +15,7 @@ class Tier:
     depth: tuple                    # bottlenecks per stage, fine to coarse
     neck: tuple                     # neck width per level, fine to coarse
     paths: int                      # neck pathways
-    head_width: int = 0             # head tower width; 0 = the neck's width per level
+    head_width: int | tuple = 0     # head tower width, one or per level; 0 = the neck's
     head_conv: int = 2              # 3x3 convolutions per head tower
     reg_max: int = 16               # DFL bins per box side
     # Auxiliary dense heads, off by default. Turning them on adds `aux.*`
@@ -44,7 +44,7 @@ class Tier:
             "one width, depth and neck width per stride in %s" % (STRIDES,)
         assert min(self.width) > 0 and min(self.depth) > 0 and min(self.neck) > 0
         assert self.paths >= 1
-        assert self.head_width >= 0 and self.head_conv >= 1
+        assert min(per_level(self.head_width, n)) >= 0 and self.head_conv >= 1
         assert self.aux_arm in ("box_tower", "tower"), self.aux_arm
         assert self.kpt >= 0 and self.aux_width >= 8
         assert self.mask_stride in (4, 8), self.mask_stride
@@ -53,13 +53,19 @@ class Tier:
             "oriented boxes are a task of their own: no masks or keypoints"
 
 
-# Widths are multiples of 32. Every tier spends about half its compute in
+# n to l: widths are multiples of 32, and about half the compute is in
 # the backbone, at strides 4-16: a two-conv stem into a stride-4 stage, the
 # 3x3s at half width, and global context in the pyramid pooling, with the
 # neck's stride 32 at about three quarters of the backbone's (narrower lost
 # large objects on m). s and l follow n and m's layout but are not
 # pretrained yet.
 TIERS = {
+    # The microcontroller size, 1.25 GMACs at 640 or 0.15 at 192x256. Every
+    # convolution is a multiple of 16 wide (bottlenecks 32/48/80), the fast
+    # path of ESP-DL on an ESP32-S3.
+    "tinya": Tier(stem=16, stem_mid=16, s4_depth=0, width=(64, 96, 160), depth=(2, 2, 2),
+                  expansion=2, global_ctx=True, neck=(32, 64, 96), paths=2,
+                  head_width=(32, 48, 64), head_conv=1, aux_width=32),
     # 6.7 GMACs at 640, the backbone 41% of them
     "n": Tier(stem=32, stem_mid=16, s4_depth=2, width=(96, 192, 320), depth=(3, 3, 2),
               expansion=2, global_ctx=True, neck=(64, 128, 256), paths=3, head_width=80),

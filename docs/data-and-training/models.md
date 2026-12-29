@@ -34,16 +34,17 @@ mayaku download --list
 | `mayaku-m-det` | medium | Object detection | released |
 | `mayaku-m-seg` | medium | Instance segmentation | released |
 
-The pattern is `mayaku-<size>-<task>`. They know Objects365's 365 classes, and fine-tuning replaces those with yours (see [Training](/docs/data-and-training/training.md)). On the 100 datasets of RF100-VL, fine-tuned `mayaku-n-det` averages 58.9 AP (see [the benchmark](/docs/index.md#fine-tuning-benchmark-rf100-vl)).
+The pattern is `mayaku-<size>-<task>`. They know Objects365's 365 classes, and fine-tuning replaces those with yours (see [Training](/docs/data-and-training/training.md)). On the 100 datasets of RF100-VL, fine-tuned `mayaku-n-det` averages 58.0 AP at 640 and 58.5 at 800 (see [the benchmark](/docs/index.md#fine-tuning-benchmark-rf100-vl)).
 
 No keypoint, oriented-box or classification models are hosted; those tasks are experimental. Train them from the detector weights: [keypoints](/docs/more-tasks/keypoints.md), [oriented boxes](/docs/more-tasks/oriented-boxes.md#train), [classification](/docs/more-tasks/classification.md#train).
 
 ## Ready-to-use models
 
-A ready-to-use model's name is a base model's name plus what it is made for.
+A ready-to-use model's name is a base model's name plus what it is made for, except `mayaku-tinya-det`, which has no base model.
 
 | Made for | Models | Details |
 |---|---|---|
+| People, vehicles and animals on microcontrollers, 3 classes | `mayaku-tinya-det` | [README](https://github.com/emrahnazif/mayaku#tinya) |
 | Road and street scenes, dashcam to aerial, 22 classes | `mayaku-n-det-street`, `mayaku-n-seg-street`, `mayaku-m-det-street`, `mayaku-m-seg-street` | [Street models](/docs/ready-to-use/street.md) |
 
 ### Street models
@@ -52,10 +53,11 @@ Their classes, accuracy, speed and limitations are on the [Street models](/docs/
 
 ## Sizes
 
-All sizes share one architecture and differ in width and depth. Larger is more accurate and slower. Pretrained weights are hosted for nano and medium; small and large can be trained from scratch with `model.tier`.
+All sizes share one architecture and differ in width and depth. Larger is more accurate and slower. Pretrained weights are hosted for tinya, nano and medium; small and large can be trained from scratch with `model.tier`.
 
 | Size | `model.tier` | Parameters | Compute at 640×640 | Pretrained |
 |---|---|---|---|---|
+| tinya | `tinya` | 1.0 M | 1.25 GMACs | yes, 3 classes |
 | nano | `n` | 5.2 M | 6.7 GMACs | yes |
 | small | `s` | 13.9 M | 19.7 GMACs | no |
 | medium | `m` | 32.4 M | 46.3 GMACs | yes |
@@ -65,6 +67,7 @@ Figures are for a detection model with 80 classes in its exported form. A mask b
 
 How to choose:
 
+- Take **tinya** only for microcontrollers and similar devices, at small canvases (`--size-budget 256` to `480`).
 - Start with **nano** to check your data and pipeline. It trains fastest and runs in real time on CPUs and edge devices.
 - Move up a size when accuracy matters more than speed, especially for small objects and many classes.
 - Changing the canvas (`--size-budget`) is the other speed and accuracy dial, and it does not need a different pretrained model.

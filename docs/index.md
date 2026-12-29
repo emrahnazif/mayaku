@@ -11,11 +11,9 @@ template: docs
 
 Pure PyTorch, no custom CUDA kernels, Apache 2.0. One `pip install` trains on NVIDIA GPUs (CUDA), Apple Silicon (MPS) or the CPU, and every model exports to a graph of just five operations that runs on any runtime, including true int8 on NPUs.
 
-![RF100-VL mean AP against end-to-end latency on Apple M1 Max and RTX 3060: mayaku-n at 800 px 58.9 AP, YOLO26n at 640 px 54.8, RF-DETR nano at 384 px 57.4](/docs/assets/rf100_ap_vs_latency.png)
+![RF100-VL test AP against end-to-end latency on an RTX 3060: mayaku-n and mayaku-m at 640 and 800 px in int8, against YOLO26 n to l and RF-DETR N to L in fp16](/docs/assets/rf100_ap_vs_latency_rtx3060.png)
 
-*End to end* is a decoded image in memory to final boxes in its pixels, batch 1, with each library's own pre- and post-processing; each model at its default input size.
-
-- **Highest fine-tune AP at nano size.** Across all 100 datasets of [RF100-VL](https://rf100-vl.org/), mayaku-n averages **58.9 AP**: ahead of RF-DETR nano (57.4, with 6× the parameters), YOLO26s (57.8) and YOLO26n (54.8).
+- **Fast and accurate after fine-tuning.** On the 100 datasets of [RF100-VL](https://rf100-vl.org/), Mayaku goes from **58.0 AP at 1.22 ms** (nano at 640) to **60.2 AP at 3.54 ms** (medium at 800), end to end on an RTX 3060. [Full table](#fine-tuning-benchmark-rf100-vl).
 - **True int8.** The deploy graph quantizes almost end to end: everything except the final output projections runs in int8. Quantization-aware training is on by default.
 - **Runs and deploys everywhere.** No compiled extensions, no deformable convolutions, no attention. Parity-tested exports to ONNX, Core ML, OpenVINO and TensorRT, whose runtimes install themselves when first needed.
 - **Detection and instance segmentation** with one API and one training loop.
@@ -68,20 +66,30 @@ Every Mayaku model exports to a graph built from five operations: 1×1 and 3×3 
 
 ## Fine-tuning benchmark: RF100-VL
 
-RF100-VL is 100 real-world datasets (aerial, medical, industrial, documents, sports, wildlife...), each with its own classes, mostly a few hundred to a few thousand images. Every model is fine-tuned with its library's own defaults for 100 epochs and scored by the same pycocotools evaluator on each dataset's validation split.
+RF100-VL is 100 real-world datasets (aerial, medical, industrial, documents, sports, wildlife...), each with its own classes, mostly a few hundred to a few thousand images.
 
-| Model | Params | Mean AP | AP<sub>S</sub> | AP<sub>M</sub> | AP<sub>L</sub> |
+| Model | Input | Params | RF100-VL AP | RTX 3060, end to end | RTX 3060, network |
 |---|---:|---:|---:|---:|---:|
-| **mayaku-n** | **5.2M** | **58.9** | **33.3** | **52.2** | 64.1 |
-| YOLO26s | 9.5M | 57.8 | 32.3 | 50.9 | 63.5 |
-| RF-DETR nano | 30.5M | 57.4 | 29.6 | 49.5 | 65.6 |
-| YOLO26n | 2.4M | 54.8 | 28.3 | 47.7 | 60.8 |
+| **mayaku-n** | 640 | 5.2M | **58.0** | **1.22 ms** | 0.63 ms |
+| **mayaku-n** | 800 | 5.2M | **58.5** | **1.75 ms** | 0.84 ms |
+| **mayaku-m** | 640 | 32.4M | **59.8** | **2.26 ms** | 1.72 ms |
+| **mayaku-m** | 800 | 32.4M | **60.2** | **3.54 ms** | 2.69 ms |
+| YOLO26n | 640 | 2.4M | 52.0 | 1.79 ms | 1.06 ms |
+| YOLO26s | 640 | 9.5M | 57.0 | 2.39 ms | 1.71 ms |
+| YOLO26m | 640 | 20.4M | 58.7 | 3.96 ms | 3.31 ms |
+| YOLO26l | 640 | 24.8M | 59.3 | 4.88 ms | 4.24 ms |
+| RF-DETR N | 384 | 30.5M | 57.7 | 3.79 ms | 1.96 ms |
+| RF-DETR S | 512 | 32.1M | 60.2 | 4.79 ms | 2.78 ms |
+| RF-DETR M | 576 | 33.7M | 61.2 | 5.77 ms | 3.87 ms |
+| RF-DETR L | 704 | 33.9M | **62.2** | 7.29 ms | 5.37 ms |
 
-![Mean RF100-VL AP against parameter count: mayaku-n 58.9 AP at 5.18M, YOLO26s 57.8 at 9.5M, RF-DETR nano 57.4 at 30.5M, YOLO26n 54.8 at 2.4M](/docs/assets/rf100_ap_vs_params.png)
+- **mayaku-n at 640** is faster than YOLO26n and more accurate than YOLO26s and RF-DETR N.
+- **mayaku-m at 640** is more accurate than YOLO26l in less than half its time.
+- **mayaku-m at 800** matches RF-DETR S and is 26% faster. RF-DETR M and L are more accurate, at 1.6 and 2.1 times its latency.
 
-![RF100-VL AP by object size for mayaku-n, RF-DETR nano, YOLO26s and YOLO26n](/docs/assets/rf100_ap_by_size.png)
-
-> **Protocol.** AP is COCO AP@[.50:.95] (pycocotools, `maxDets=100`) on each dataset's validation split, at the best epoch on that split, averaged over all 100 datasets. Parameters are deploy (fused) counts as published by each library. Every library trains at its own defaults.
+> **Accuracy.** COCO AP@[.50:.95], averaged over the test splits of all 100 datasets. Mayaku: our fine-tunes with the library's defaults, 100 epochs, scored from the PyTorch checkpoint. YOLO26 and RF-DETR: as [published by Roboflow](https://rfdetr.roboflow.com/latest/learn/benchmarks/).
+>
+> **Latency.** Measured by us with TensorRT at batch 1. Mayaku runs in int8; YOLO26 and RF-DETR run in fp16, at their default input sizes. *End to end* is a decoded COCO image in memory to final boxes, with each library's own pre- and post-processing; *network* is the engine alone. Median of three separate engine builds.
 
 ## Models
 
@@ -105,6 +113,7 @@ Ready-to-use models:
 
 | Made for | Models | Details |
 |---|---|---|
+| People, vehicles and animals on microcontrollers, 3 classes | `mayaku-tinya-det` | [README](https://github.com/emrahnazif/mayaku#tinya) |
 | Road and street scenes, dashcam to aerial, 22 classes | `mayaku-n-det-street`, `mayaku-n-seg-street`, `mayaku-m-det-street`, `mayaku-m-seg-street` | [Street models](/docs/ready-to-use/street.md) |
 
 Pass a name and Mayaku downloads the weights the first time.
