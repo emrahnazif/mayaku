@@ -35,7 +35,7 @@ mayaku download --list
 | `mayaku-m-det` | medium | Object detection | released |
 | `mayaku-m-seg` | medium | Instance segmentation | released |
 
-The pattern is `mayaku-<size>-<task>`. They know Objects365's 365 classes, and fine-tuning replaces those with yours (see [Training](/docs/data-and-training/training.md)). On the 100 datasets of RF100-VL, fine-tuned `mayaku-n-det` averages 58.0 AP at 640 and 58.5 at 800 (see [the benchmark](/docs/index.md#fine-tuning-benchmark-rf100-vl)).
+The pattern is `mayaku-<size>-<task>`. They know Objects365's 365 classes, and fine-tuning replaces those with yours (see [Training](/docs/data-and-training/training.md)). On the 100 datasets of RF100-VL, fine-tuned `mayaku-n-det` averages 58.0 AP at 640 and 58.5 at 800, and `mayaku-tinya-det` 52.0 at 480 (see [the benchmark](/docs/index.md#fine-tuning-benchmark-rf100-vl)).
 
 No keypoint, oriented-box or classification models are hosted; those tasks are experimental. Train them from the detector weights: [keypoints](/docs/more-tasks/keypoints.md), [oriented boxes](/docs/more-tasks/oriented-boxes.md#train), [classification](/docs/more-tasks/classification.md#train).
 
