@@ -17,7 +17,7 @@ Pure PyTorch, no custom CUDA kernels, Apache 2.0. One `pip install` trains on CU
 Silicon or CPU, and every model exports to a graph of just five operations that runs on
 any runtime, including true int8 on NPUs.
 
-![RF100-VL test AP against end-to-end latency on an RTX 3060: mayaku-tinya at 480 px and mayaku-n and mayaku-m at 640 and 800 px in int8, against YOLO26 n to l and RF-DETR N to L in fp16](https://raw.githubusercontent.com/emrahnazif/mayaku/main/docs/assets/rf100_ap_vs_latency_rtx3060.png)
+![RF100-VL test AP against end-to-end latency on an RTX 3060: mayaku-tinya at 480 px and mayaku-n and mayaku-m at 640 and 800 px in int8, against YOLO26 n to l, RF-DETR Atto to L, D-FINE N to L and LW-DETR T to L in fp16](https://raw.githubusercontent.com/emrahnazif/mayaku/main/docs/assets/rf100_ap_vs_latency_rtx3060.png)
 
 - **Fast and accurate after fine-tuning.** On the 100 datasets of
   [RF100-VL](https://rf100-vl.org/), Mayaku goes from **58.0 AP at 1.22 ms** (nano at 640)
@@ -171,26 +171,43 @@ wildlife...), each with its own classes, mostly a few hundred to a few thousand 
 | YOLO26s | 640 | 9.5M | 57.0 | 2.39 ms | 1.71 ms |
 | YOLO26m | 640 | 20.4M | 58.7 | 3.96 ms | 3.31 ms |
 | YOLO26l | 640 | 24.8M | 59.3 | 4.88 ms | 4.24 ms |
+| RF-DETR Atto | 380 | 7.4M | 48.3 | 2.48 ms | 0.66 ms |
+| RF-DETR Femto | 384 | 7.9M | 53.8 | 2.98 ms | 1.02 ms |
+| RF-DETR Pico | 560 | 8.4M | 56.0 | 3.32 ms | 1.24 ms |
 | RF-DETR N | 384 | 30.5M | 57.7 | 3.79 ms | 1.96 ms |
 | RF-DETR S | 512 | 32.1M | 60.2 | 4.79 ms | 2.78 ms |
 | RF-DETR M | 576 | 33.7M | 61.2 | 5.77 ms | 3.87 ms |
 | RF-DETR L | 704 | 33.9M | **62.2** | 7.29 ms | 5.37 ms |
+| D-FINE N | 640 | 3.8M | 58.2 | 4.94 ms | 1.39 ms |
+| D-FINE S | 640 | 10.2M | 60.3 | 6.06 ms | 2.57 ms |
+| D-FINE M | 640 | 19.2M | 60.6 | 7.43 ms | 3.92 ms |
+| D-FINE L | 640 | 31.0M | 61.6 | 9.13 ms | 5.34 ms |
+| LW-DETR T | 640 | 12.1M | 57.1 | 5.27 ms | 1.33 ms |
+| LW-DETR S | 640 | 14.6M | 57.4 | 5.81 ms | 1.95 ms |
+| LW-DETR M | 640 | 28.2M | 59.8 | 7.53 ms | 3.73 ms |
+| LW-DETR L | 640 | 46.8M | 61.5 | 9.78 ms | 5.87 ms |
 
 - **mayaku-tinya at 480** matches YOLO26n in less than half its time, with 1.0M parameters.
 - **mayaku-n at 640** is faster than YOLO26n and more accurate than YOLO26s and RF-DETR N.
 - **mayaku-m at 640** is more accurate than YOLO26l in less than half its time.
 - **mayaku-m at 800** matches RF-DETR S and is 26% faster. RF-DETR M and L are more accurate,
   at 1.6 and 2.1 times its latency.
+- **mayaku-n at 640** is also faster and more accurate than RF-DETR Atto, Femto and Pico. As networks
+  alone, D-FINE S is level with mayaku-m at 800: 60.3 AP at 2.57 ms against 60.2 at 2.69.
 
 > **Accuracy.** COCO AP@[.50:.95], averaged over the test splits of all 100 datasets. Mayaku:
 > our fine-tunes with the library's defaults at the input size shown, 100 epochs, scored from the
-> PyTorch checkpoint. YOLO26 and RF-DETR: as
+> PyTorch checkpoint. The others: as
 > [published by Roboflow](https://rfdetr.roboflow.com/latest/learn/benchmarks/).
 >
 > **Latency.** Measured by us with TensorRT at batch 1. Mayaku runs in int8;
-> YOLO26 and RF-DETR run in fp16, at their default input sizes. *End to end* is a decoded COCO
+> the others run in fp16, at their default input sizes. *End to end* is a decoded COCO
 > image in memory to final boxes, with each library's own pre- and post-processing; *network* is
 > the engine alone. Median of three separate engine builds.
+>
+> D-FINE and LW-DETR come with an example script instead of an optimized runtime, and about 3 ms of
+> their end-to-end time is that script resizing the image on the CPU. Compare the network column
+> for the models alone. RF-DETR Atto, Femto and Pico are under Roboflow's PML 1.0 license.
 
 ## Deployment
 
